@@ -116,7 +116,12 @@ public class TeleopMain2 extends OpMode {
 
     // ==================== 机构（shooter / intake） ====================
 
-    private static final double SHOOTER_POWER = 1.0;
+    /**
+     * shooter 基准功率。
+     * <p>仿真（analysis/VERTICAL_SHOOTER_71deg_仿真.md）给出：71° 出射的命中窗口只有 4.35–5.40 m/s，
+     * 而满功率 1.0 实测飞船框顶约 14 in，反推约 6.0 m/s，需降到 ~0.80（与团队距离-功率表一致）。</p>
+     */
+    private static final double SHOOTER_POWER = 0.80;
     private static final double INTAKE_POWER = 1.0;
     private static final double INTAKE_HELPER_SHOOTER_POWER = -0.5;
 

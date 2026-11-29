@@ -51,7 +51,7 @@ FIRST Tech Challenge 官方 SDK 仓库（**v12.0**）的团队工作副本。
 | 左摇杆 Y/X | 场地坐标系平移（Y 取反后传入） |
 | 右摇杆 X | 原地旋转 |
 | `b` | 吸球：`intake` 正转 + 双 shooter 反转 0.5 |
-| `right_bumper` | 发射：shooter 功率 1，触发供球状态机 |
+| `right_bumper` | 发射：shooter 基准功率 `0.80`（仿真标定），触发供球状态机 |
 | `dpad_left` / `dpad_right` | 炮台点动，每循环 2°（约 100°/s） |
 
 发射时序：RB 按下 → 软启动（约 1 s 爬到满功率）→ 判定飞轮到速（无编码器：时间 + 电压回落）→ 0.15 s 后供球；
@@ -78,6 +78,9 @@ FIRST Tech Challenge 官方 SDK 仓库（**v12.0**）的团队工作副本。
   `SHOOTER_SPINUP_SECONDS = 2.0`、`SHOOTER_VOLTAGE_RECOVERY_MARGIN = 0.45 V`；
   接好编码器后把这个常量改 true，即可切回转速判据（还能进一步做转速闭环省电）
 - 距离-功率标定表：2.00 m→0.80、2.25 m→0.82（`SHOOT_DISTANCES_M` / `SHOOT_POWERS`）
+- **shooter 基准功率 `SHOOTER_POWER = 0.80`**：球路仿真（`FTC/2026/analysis/VERTICAL_SHOOTER_71deg_仿真.md`）
+  给出 71° 出射的命中窗口仅 4.35–5.40 m/s（±4%），过顶灵敏度约 9–10 in / 0.5 m/s；
+  满功率 1.0 实测飞船顶约 14 in（≈6.0 m/s），故降到 0.80
 
 ## 6. 构建与验证
 
