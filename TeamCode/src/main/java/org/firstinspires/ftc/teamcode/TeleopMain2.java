@@ -9,6 +9,7 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.Gamepad;
 import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
@@ -116,8 +117,32 @@ public class TeleopMain2 extends OpMode {
     private static final double SHOOTER_POWER = 1.0;
     private static final double INTAKE_POWER = 1.0;
     private static final double INTAKE_HELPER_SHOOTER_POWER = -0.5;
-    private static final double FEED_PREP_REVERSE_SECONDS = 0.1; // 起步先反转理球
-    private static final double FEED_NEUTRAL_SECONDS = 5.0;      // 空转等 shooter 起转速
+
+    // ==================== 电源分配与续航（双 shooter 带配重飞轮） ====================
+    // 双 6000 转电机带配重飞轮，起转浪涌大、电池会被拉到 9 V 附近，所以：
+    //   1) 软启动限流，避免 0→1 的电流尖峰；
+    //   2) 用编码器实测转速判断"到速"，替掉原来固定 5 s 的空转（这是最大的浪费）；
+    //   3) 按电池电压动态补偿指令，掉压时把转速顶回去，保证弹道一致；
+    //   4) 电压过低时按比例限制驱动功率，把电留给机构、也避免欠压保护。
+
+    /** 电池标称电压：高于它不做补偿。 */
+    private static final double NOMINAL_BATTERY_VOLTAGE = 12.6;
+    /** 低于此电压开始给驱动降功率。 */
+    private static final double BROWNOUT_VOLTAGE = 9.8;
+    /** 临界电压：驱动功率压到最低比例。 */
+    private static final double CRITICAL_VOLTAGE = 8.8;
+    /** 欠压时驱动功率保留的比例。 */
+    private static final double LOW_VOLTAGE_DRIVE_SCALE = 0.55;
+
+    /** shooter 软启动步长（每循环），约 1 s 到满功率，压住浪涌电流。 */
+    private static final double SHOOTER_SOFT_START_STEP = 0.03;
+    /** 判稳：连续 N 个循环转速变化小于容差即认为到速。 */
+    private static final int SHOOTER_STABLE_LOOPS_REQUIRED = 5;
+    private static final double SHOOTER_STABLE_TOLERANCE = 0.02;
+    /** 到速后到开始供球的机械延迟。 */
+    private static final double SHOOTER_READY_TO_FEED_SECONDS = 0.15;
+    /** 起转初段反转理球的时间。 */
+    private static final double SHOOTER_CLEAR_JAM_SECONDS = 0.12;
 
     /** 炮台距离(m) → shooter 功率 标定表（分段线性插值）。 */
     private static final double[] SHOOT_DISTANCES_M = {2.00, 2.05, 2.12, 2.25};
@@ -173,8 +198,21 @@ public class TeleopMain2 extends OpMode {
     private final double[] wheelOutput = new double[4];
 
     private final ElapsedTime shooterTimer = new ElapsedTime();
+    private final ElapsedTime jamTimer = new ElapsedTime();
+    private VoltageSensor battery;
+    private ShooterState shooterState = ShooterState.IDLE;
     private double shooterPower = 0;
     private boolean intakeRequested = false;
+    /** 自动对靶时置位：视为扣下扳机，并把按距离算出的功率作为基准。 */
+    private boolean autoFire = false;
+    private double autoFirePower = -1;
+
+    // shooter 转速：编码器位置差分得到 ticks/s，用于判断是否到速
+    private int lastShooterTicks = 0;
+    private double lastShooterTickTime = 0;
+    private double shooterVelocity = 0;
+    private double shooterVelocityPrev = 0;
+    private int shooterStableLoops = 0;
 
     private final ElapsedTime turretMoveTimer = new ElapsedTime();
     private double lastTurretCommandDegrees = 0;
@@ -206,6 +244,7 @@ public class TeleopMain2 extends OpMode {
         intake = hardwareMap.get(DcMotor.class, "intake");                     // 控制 Hub motor 3
         pinpoint = hardwareMap.get(GoBildaPinpointDriver.class, "pinpoint");   // 控制 I2C 1
         turretServo = hardwareMap.get(Servo.class, "shooter_servo");           // 控制 servo 0
+        battery = firstVoltageSensor();
 
         // 左右两侧电机镜像安装，方向统一由代码设定，Driver Station 上不要再勾反向
         frontLeftDrive.setDirection(DcMotorSimple.Direction.REVERSE);
@@ -310,9 +349,11 @@ public class TeleopMain2 extends OpMode {
     // ==================== 驾驶 ====================
 
     private void updateManualDrive(Gamepad gamepad, Pose2D robotPose) {
-        double forward = applyInputCurve(-gamepad.left_stick_y) * MAX_TRANSLATE_POWER;
-        double right = applyInputCurve(gamepad.left_stick_x) * MAX_TRANSLATE_POWER;
-        double rotateInput = applyInputCurve(gamepad.right_stick_x) * MAX_ROTATE_POWER;
+        // 欠压时按比例给驱动让电，优先保证机构与操纵性
+        double powerScale = drivePowerScale();
+        double forward = applyInputCurve(-gamepad.left_stick_y) * MAX_TRANSLATE_POWER * powerScale;
+        double right = applyInputCurve(gamepad.left_stick_x) * MAX_TRANSLATE_POWER * powerScale;
+        double rotateInput = applyInputCurve(gamepad.right_stick_x) * MAX_ROTATE_POWER * powerScale;
 
         boolean translating = forward != 0 || right != 0;
         boolean rotating = rotateInput != 0;
@@ -415,6 +456,36 @@ public class TeleopMain2 extends OpMode {
         }
     }
 
+    // ==================== 电源分配 ====================
+
+    /** 控制 Hub 内置的电池电压传感器。 */
+    private VoltageSensor firstVoltageSensor() {
+        for (VoltageSensor sensor : hardwareMap.voltageSensor) {
+            return sensor;
+        }
+        return null;
+    }
+
+    private double batteryVoltage() {
+        return battery != null ? battery.getVoltage() : NOMINAL_BATTERY_VOLTAGE;
+    }
+
+    /**
+     * 驱动功率比例：电压正常时为 1；掉到 9.8 V 以下按线性往 0.55 收，
+     * 避免大电流把电池拉到欠压保护，也把电优先留给 shooter。
+     */
+    private double drivePowerScale() {
+        double voltage = batteryVoltage();
+        if (voltage >= BROWNOUT_VOLTAGE) {
+            return 1.0;
+        }
+        if (voltage <= CRITICAL_VOLTAGE) {
+            return LOW_VOLTAGE_DRIVE_SCALE;
+        }
+        double t = (voltage - CRITICAL_VOLTAGE) / (BROWNOUT_VOLTAGE - CRITICAL_VOLTAGE);
+        return LOW_VOLTAGE_DRIVE_SCALE + (1.0 - LOW_VOLTAGE_DRIVE_SCALE) * t;
+    }
+
     // ==================== 航向锁定（无头模式） ====================
 
     private void resetHeadingHold() {
@@ -485,33 +556,101 @@ public class TeleopMain2 extends OpMode {
 
     // ==================== shooter / intake ====================
 
+    /**
+     * 供球时序状态机：IDLE → SPINNING_UP（软启动 + 理球）→ READY（判定到速）→ FEEDING。
+     * 用编码器实测转速判断"到速"，替代原来固定 5 s 的空转——这是本机最大的待机耗电来源。
+     */
     private void updateIntakeAndShooter(Gamepad gamepad) {
-        setShooterPower(gamepad.right_bumper ? SHOOTER_POWER : 0);
+        updateShooterVelocity();
         intakeRequested = gamepad.b;
-        applyIntakeAndShooter();
-    }
 
-    /** 只在 0 → 正 的瞬间重置计时，按住扳机期间分段逻辑不受影响。 */
-    private void setShooterPower(double power) {
-        if (power > 0 && shooterPower <= 0) {
-            shooterTimer.reset();
+        boolean trigger = gamepad.right_bumper || autoFire;
+        if (!trigger) {
+            shooterState = ShooterState.IDLE;
+            shooterPower = 0;
+            autoFire = false;
+            applyIdleOrIntake();
+            return;
         }
-        shooterPower = power;
+
+        if (shooterState == ShooterState.IDLE) {
+            shooterState = ShooterState.SPINNING_UP;
+            jamTimer.reset();
+            shooterStableLoops = 0;
+            shooterVelocityPrev = 0;
+        }
+
+        shooterPower = rampShooterPower(shooterPower, shooterTargetPower());
+
+        if (shooterState == ShooterState.SPINNING_UP && isShooterAtSpeed()) {
+            shooterState = ShooterState.READY;
+            shooterTimer.reset();
+        } else if (shooterState == ShooterState.READY
+                && shooterTimer.seconds() >= SHOOTER_READY_TO_FEED_SECONDS) {
+            shooterState = ShooterState.FEEDING;
+        }
+
+        leftShooter.setPower(shooterPower);
+        rightShooter.setPower(shooterPower);
+
+        if (shooterState == ShooterState.SPINNING_UP) {
+            // 起转初段先反转理球，之后停转等待到速
+            intake.setPower(jamTimer.seconds() < SHOOTER_CLEAR_JAM_SECONDS ? -INTAKE_POWER : 0);
+        } else if (shooterState == ShooterState.FEEDING) {
+            intake.setPower(INTAKE_POWER);
+        } else {
+            intake.setPower(0);
+        }
     }
 
-    private void applyIntakeAndShooter() {
-        if (shooterPower > 0) {
-            double elapsed = shooterTimer.seconds();
-            if (elapsed < FEED_PREP_REVERSE_SECONDS) {
-                intake.setPower(-INTAKE_POWER);   // 先反转理球
-            } else if (elapsed < FEED_NEUTRAL_SECONDS) {
-                intake.setPower(0);               // 停，等 shooter 起转速
-            } else {
-                intake.setPower(INTAKE_POWER);    // 正转供球
-            }
-            leftShooter.setPower(shooterPower);
-            rightShooter.setPower(shooterPower);
-        } else if (intakeRequested) {
+    /**
+     * shooter 目标功率 = 基准功率 × 电压动态补偿。
+     * 电池掉压时提高指令把转速顶回去，保证弹道一致；临界电压下主动降额保护电池。
+     */
+    private double shooterTargetPower() {
+        double base = autoFirePower >= 0 ? autoFirePower : SHOOTER_POWER;
+        double voltage = batteryVoltage();
+        double compensated = base * (NOMINAL_BATTERY_VOLTAGE / Math.max(voltage, 6.0));
+        if (voltage < CRITICAL_VOLTAGE) {
+            compensated *= 0.7;
+        }
+        return clamp01(compensated);
+    }
+
+    /** 软启动：功率按固定步长爬升，避免飞轮起转的电流尖峰；回落则走快速通道。 */
+    private static double rampShooterPower(double current, double target) {
+        double delta = target - current;
+        if (Math.abs(delta) < 1e-6) {
+            return target;
+        }
+        double step = target > current ? SHOOTER_SOFT_START_STEP : POWER_DECEL_PER_LOOP;
+        return current + Math.copySign(Math.min(Math.abs(delta), step), delta);
+    }
+
+    /** 用编码器位置差分算转速（ticks/s），不依赖 motor type 的 CPR 换算。 */
+    private void updateShooterVelocity() {
+        int ticks = leftShooter.getCurrentPosition();
+        double now = getRuntime();
+        double dt = now - lastShooterTickTime;
+        if (dt > 1e-3) {
+            shooterVelocity = (ticks - lastShooterTicks) / dt;
+        }
+        lastShooterTicks = ticks;
+        lastShooterTickTime = now;
+    }
+
+    /** 连续若干循环转速几乎不再上升，即认为飞轮到速。 */
+    private boolean isShooterAtSpeed() {
+        double reference = Math.max(Math.abs(shooterVelocity), 1.0);
+        double change = Math.abs(shooterVelocity - shooterVelocityPrev);
+        shooterStableLoops = change / reference < SHOOTER_STABLE_TOLERANCE
+                ? shooterStableLoops + 1 : 0;
+        shooterVelocityPrev = shooterVelocity;
+        return shooterStableLoops >= SHOOTER_STABLE_LOOPS_REQUIRED;
+    }
+
+    private void applyIdleOrIntake() {
+        if (intakeRequested) {
             intake.setPower(INTAKE_POWER);
             leftShooter.setPower(INTAKE_HELPER_SHOOTER_POWER);
             rightShooter.setPower(INTAKE_HELPER_SHOOTER_POWER);
@@ -520,6 +659,8 @@ public class TeleopMain2 extends OpMode {
             leftShooter.setPower(0);
             rightShooter.setPower(0);
         }
+        shooterStableLoops = 0;
+        shooterVelocityPrev = 0;
     }
 
     // ==================== 炮台与瞄准 ====================
@@ -593,12 +734,11 @@ public class TeleopMain2 extends OpMode {
         double targetFieldDegrees = AngleUnit.DEGREES.fromRadians(targetFieldHeading);
         double aimedError = Math.abs(AngleUnit.normalizeDegrees(turretFieldDegrees - targetFieldDegrees));
 
-        boolean settled = turretMoveTimer.seconds() >= TURRET_SETTLE_SECONDS;
-        if (settled && aimedError < AIM_HEADING_TOLERANCE_DEGREES) {
-            setShooterPower(shooterPowerForDistance(Math.hypot(dx, dy)));
-        } else {
-            setShooterPower(0); // 没对准不要一直转
-        }
+        boolean aimed = aimedError < AIM_HEADING_TOLERANCE_DEGREES
+                && turretMoveTimer.seconds() >= TURRET_SETTLE_SECONDS;
+        // 只决定"要不要开火"和"按距离给多少功率"；供球时序仍交给状态机
+        autoFire = aimed;
+        autoFirePower = aimed ? shooterPowerForDistance(Math.hypot(dx, dy)) : -1;
     }
 
     private static double shooterPowerForDistance(double distanceMm) {
@@ -755,8 +895,19 @@ public class TeleopMain2 extends OpMode {
 
     // ==================== 数据类与工具 ====================
 
-    private static final class DriveTarget {
-        final Pose2D pose;
+    /** 供球时序状态。 */
+    private enum ShooterState {
+        /** 不发射，机构静止。 */
+        IDLE,
+        /** 软启动爬升中，等待飞轮到速。 */
+        SPINNING_UP,
+        /** 已到速，等待供球机械延迟。 */
+        READY,
+        /** 供球中。 */
+        FEEDING
+    }
+
+    private static final class DriveTarget {        final Pose2D pose;
         final double positionThresholdMm;
         final double angularThresholdDegrees;
 
@@ -826,6 +977,10 @@ public class TeleopMain2 extends OpMode {
         return Math.max(-limit, Math.min(limit, value));
     }
 
+    private static double clamp01(double value) {
+        return Math.max(0.0, Math.min(1.0, value));
+    }
+
     /** 归一化到 [0, 1)。 */
     private static double wrap01(double value) {
         double wrapped = value % 1.0;
@@ -871,7 +1026,8 @@ public class TeleopMain2 extends OpMode {
         telemetry.addData("turret", "%.0f deg  servo=%.3f",
                 wrapDegrees360(AngleUnit.DEGREES.fromRadians(turretHeadingRadians())),
                 turretServo.getPosition());
-        telemetry.addData("shooter", "power=%.2f  intake=%.2f  t=%.1fs",
-                shooterPower, intake.getPower(), shooterTimer.seconds());
+        telemetry.addData("battery", "%.2f V  drive=%.0f%%", batteryVoltage(), drivePowerScale() * 100);
+        telemetry.addData("shooter", "%s  pwr=%.2f  vel=%.0f tick/s  intake=%.2f",
+                shooterState, shooterPower, shooterVelocity, intake.getPower());
     }
 }

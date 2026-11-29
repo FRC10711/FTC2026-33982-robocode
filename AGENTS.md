@@ -54,7 +54,7 @@ FIRST Tech Challenge 官方 SDK 仓库（**v12.0**）的团队工作副本。
 | `right_bumper` | 发射：shooter 功率 1，触发供球状态机 |
 | `dpad_left` / `dpad_right` | 炮台点动，每循环 2°（约 100°/s） |
 
-发射状态机（shooter 功率 > 0 时按计时器分三段）：`<0.1s` intake 反转理球 → `<5s` 停 → `≥5s` 正转供球。
+发射时序：RB 按下 → 软启动（约 1 s 爬到满功率）→ 编码器判定飞轮到速 → 0.15 s 后供球；松手立即断电滑行。
 
 自动路径（`autoDriveRunWithCondition`）与自动对靶（`shootAtTarget`）已实现但**默认注释**，
 需要时在 `loop()` 里取消注释并绑定按键。
@@ -70,6 +70,9 @@ FIRST Tech Challenge 官方 SDK 仓库（**v12.0**）的团队工作副本。
 - 控制增益：`DRIVE_KP = 1/500`、`TURN_KP = 1/2`
 - 航向锁定（无头模式核心）：`HEADING_KP = 1.20`、`HEADING_KD = 0.10`、修正上限 `MAX_HEADING_CORRECTION = 0.35`、角速度低通 `0.35`
 - 13 kg 重车参数：轮端功率爬升 `0.05`/循环、下降 `0.12`/循环；平移上限 `0.90`、旋转上限 `0.85`
+- 电源分配：标称 `12.6 V`；`BROWNOUT_VOLTAGE = 9.8`、`CRITICAL_VOLTAGE = 8.8`，
+  欠压时驱动功率线性收到 `LOW_VOLTAGE_DRIVE_SCALE = 0.55`
+- shooter 续航：软启动 `0.03`/循环；判稳 5 个循环、容差 2%；到速后 `0.15 s` 供球；电压补偿系数 = 12.6 / 实测电压
 - 距离-功率标定表：2.00 m→0.80、2.25 m→0.82（`SHOOT_DISTANCES_M` / `SHOOT_POWERS`）
 
 ## 6. 构建与验证
@@ -111,6 +114,8 @@ adb install -r TeamCode\build\outputs\apk\debug\TeamCode-debug.apk
    角速度做低通阻尼；松杆时有单向阻尼制动。**不做横向 cross-track 纠偏**——无头模式下它和航向保持互相打架。
 5. `buildPath()`：按 6 格分区生成绕开中央区域的 L 形路径，到位后交还手动控制。
 6. 里程计掉线时自动退回车体系驾驶，不让整局停摆。
+7. **电源分配与续航**：shooter 软启动限流 + 编码器判到速（替代固定 5 s 空转）+ 电压动态补偿
+   （指令 = 基准 × 12.6 V / 实测电压）；欠压时驱动功率线性让电，避免拉穿电池。
 
 ## 8. 设备与部署（真机事实）
 
