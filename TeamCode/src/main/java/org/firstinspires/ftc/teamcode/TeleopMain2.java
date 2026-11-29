@@ -117,11 +117,11 @@ public class TeleopMain2 extends OpMode {
     // ==================== 机构（shooter / intake） ====================
 
     /**
-     * shooter 基准功率。
-     * <p>仿真（analysis/VERTICAL_SHOOTER_71deg_仿真.md）给出：71° 出射的命中窗口只有 4.35–5.40 m/s，
-     * 而满功率 1.0 实测飞船框顶约 14 in，反推约 6.0 m/s，需降到 ~0.80（与团队距离-功率表一致）。</p>
+     * shooter 基准功率（供球起始值）。
+     * <p>实测：满功率/近满功率连射 4 发时，第 1 发高约 10 cm、第 2–3 发正常、第 4 发低约 3 cm，
+     * 说明工作点已经压在命中窗口上沿，且连射过程中飞轮被逐颗球带慢。</p>
      */
-    private static final double SHOOTER_POWER = 0.80;
+    private static final double SHOOTER_POWER = 0.92;
     private static final double INTAKE_POWER = 1.0;
     private static final double INTAKE_HELPER_SHOOTER_POWER = -0.5;
 
@@ -167,6 +167,14 @@ public class TeleopMain2 extends OpMode {
     private static final double SHOOTER_CURRENT_DROP_RATIO = 0.45;
     /** 峰值电流低于该值说明该 hub 不报电流，判据自动退回时间模型。 */
     private static final double SHOOTER_PEAK_CURRENT_MIN_AMPS = 2.0;
+
+    /**
+     * 静置电压低通系数。电压补偿必须用"shooter 不转时"的电压：
+     * 瞬时压降是 shooter 自己造成的，拿它补偿会把功率越推越高（实测把 0.80 推到了 0.95–1.00）。
+     */
+    private static final double REST_VOLTAGE_FILTER = 0.02;
+    /** 供球期间功率爬升（每秒）：抵消连射时飞轮被逐颗球带慢造成的逐发变矮。 */
+    private static final double FEED_POWER_RAMP_PER_SECOND = 0.020;
 
     /** 炮台距离(m) → shooter 功率 标定表（分段线性插值）。 */
     private static final double[] SHOOT_DISTANCES_M = {2.00, 2.05, 2.12, 2.25};
@@ -239,6 +247,8 @@ public class TeleopMain2 extends OpMode {
     private int shooterStableLoops = 0;
     /** 起转瞬间的电池电压基准，用于判断电压是否已从跌落中回升。 */
     private double spinUpVoltageBase = NOMINAL_BATTERY_VOLTAGE;
+    /** 静置电压（shooter 不转时测得），用于电压补偿。 */
+    private double restVoltage = NOMINAL_BATTERY_VOLTAGE;
     /** shooter 电流反馈（无编码器时用它判断飞轮是否加速完成）。 */
     private DcMotorEx leftShooterEx;
     private double shooterCurrent = 0;
@@ -594,6 +604,7 @@ public class TeleopMain2 extends OpMode {
     private void updateIntakeAndShooter(Gamepad gamepad) {
         updateShooterVelocity();
         updateShooterLoad();
+        updateRestVoltage();
         intakeRequested = gamepad.b;
 
         boolean trigger = gamepad.right_bumper || autoFire;
@@ -620,6 +631,11 @@ public class TeleopMain2 extends OpMode {
             Log.d(TAG, String.format(Locale.US, "spin t=%.2fs cur=%.2fA peak=%.2fA sag=%.2fV pwr=%.2f",
                     jamTimer.seconds(), shooterCurrent, shooterCurrentPeak,
                     spinUpVoltageBase - batteryVoltage(), shooterPower));
+        }
+
+        if (shooterState == ShooterState.FEEDING && loopCount % 5 == 0) {
+            Log.d(TAG, String.format(Locale.US, "feed t=%.2fs cur=%.2fA pwr=%.2f rest=%.2fV",
+                    shooterTimer.seconds(), shooterCurrent, shooterPower, restVoltage));
         }
 
         if (shooterState == ShooterState.SPINNING_UP && shooterAtSpeed()) {
@@ -655,17 +671,31 @@ public class TeleopMain2 extends OpMode {
     }
 
     /**
-     * shooter 目标功率 = 基准功率 × 电压动态补偿。
-     * 电池掉压时提高指令把转速顶回去，保证弹道一致；临界电压下主动降额保护电池。
+     * shooter 目标功率 = 基准功率 × 电压补偿 + 供球期间的功率爬升。
+     * <p>补偿只跟静置电压（电池真实衰减），不跟负载压降；供球期间按时间线性补功率，
+     * 用于抵消连射时飞轮被逐颗球带慢。</p>
      */
     private double shooterTargetPower() {
         double base = autoFirePower >= 0 ? autoFirePower : SHOOTER_POWER;
-        double voltage = batteryVoltage();
-        double compensated = base * (NOMINAL_BATTERY_VOLTAGE / Math.max(voltage, 6.0));
-        if (voltage < CRITICAL_VOLTAGE) {
+        double compensated = base * (NOMINAL_BATTERY_VOLTAGE / Math.max(restVoltage, 6.0));
+        if (restVoltage < CRITICAL_VOLTAGE) {
             compensated *= 0.7;
         }
+        if (shooterState == ShooterState.FEEDING) {
+            compensated += FEED_POWER_RAMP_PER_SECOND * shooterTimer.seconds();
+        }
         return clamp01(compensated);
+    }
+
+    /** 静置电压：只在 shooter 不转时更新，避免把负载压降当成电池衰减。 */
+    private void updateRestVoltage() {
+        if (shooterPower > 0.01) {
+            return;
+        }
+        double voltage = batteryVoltage();
+        if (voltage > 6.0) {
+            restVoltage += REST_VOLTAGE_FILTER * (voltage - restVoltage);
+        }
     }
 
     /** 软启动：功率按固定步长爬升，避免飞轮起转的电流尖峰；回落则走快速通道。 */

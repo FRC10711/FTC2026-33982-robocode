@@ -78,9 +78,13 @@ FIRST Tech Challenge 官方 SDK 仓库（**v12.0**）的团队工作副本。
   `SHOOTER_SPINUP_SECONDS = 2.0`、`SHOOTER_VOLTAGE_RECOVERY_MARGIN = 0.45 V`；
   接好编码器后把这个常量改 true，即可切回转速判据（还能进一步做转速闭环省电）
 - 距离-功率标定表：2.00 m→0.80、2.25 m→0.82（`SHOOT_DISTANCES_M` / `SHOOT_POWERS`）
-- **shooter 基准功率 `SHOOTER_POWER = 0.80`**：球路仿真（`FTC/2026/analysis/VERTICAL_SHOOTER_71deg_仿真.md`）
-  给出 71° 出射的命中窗口仅 4.35–5.40 m/s（±4%），过顶灵敏度约 9–10 in / 0.5 m/s；
-  满功率 1.0 实测飞船顶约 14 in（≈6.0 m/s），故降到 0.80
+- **shooter 基准功率 `SHOOTER_POWER = 0.92`**：实测（01:02 连射 4 发）第 1 发高约 10 cm、第 2–3 发正常、
+  第 4 发低约 3 cm，工作点已在命中窗口上沿；连射时飞轮被逐颗球带慢，故基准取 0.92 并在供球期间按
+  `FEED_POWER_RAMP_PER_SECOND = 0.020/s` 爬升补功率
+- **电压补偿只跟静置电压**（`restVoltage`，仅 shooter 不转时更新）：之前用瞬时电压补偿形成正反馈，
+  实测把 0.80 推回到 0.93–1.00，等于没改
+- shooter 实测电流：起转峰值 **6.5–7.3 A**，5 s 后降到 **4.2–4.4 A（约峰值的 64%）**，
+  所以「跌到 45%」判据永远不成立、每次都是 5 s 硬超时放行
 
 ## 6. 构建与验证
 
