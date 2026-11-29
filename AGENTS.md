@@ -56,7 +56,7 @@ FIRST Tech Challenge 官方 SDK 仓库（**v12.0**）的团队工作副本。
 
 发射状态机（shooter 功率 > 0 时按计时器分三段）：`<0.1s` intake 反转理球 → `<5s` 停 → `≥5s` 正转供球。
 
-自动路径（`auto_drive_run_with_condition`）与自动对靶（`shoot_at_target`）已实现但**默认注释**，
+自动路径（`autoDriveRunWithCondition`）与自动对靶（`shootAtTarget`）已实现但**默认注释**，
 需要时在 `loop()` 里取消注释并绑定按键。
 
 ## 5. 关键常量
@@ -64,9 +64,11 @@ FIRST Tech Challenge 官方 SDK 仓库（**v12.0**）的团队工作副本。
 - Pinpoint 安装偏差：`X_POT_OFFSET_LEFT_MM = 104.9`、`Y_POT_OFFSET_FORWARD_MM = 72.311`
 - 炮台相对底盘：`TURRET_OFFSET_X_MM = -110.737`、`TURRET_OFFSET_Y_MM = 0`
 - 炮台行程：`0°–360°`，线性映射到 servo `0.0–1.0`，**不做钳位**
-- 炮台标定：`TURRET_SERVO_REVERSED`（舵机装反时改 true）、`TURRET_ZERO_OFFSET_DEGREES`（机械零位）
+- 炮台标定：零位在 `init()` 时按舵机**实测位置**记录（开机不主动拨动炮台），
+  装反时把 `TURRET_SERVO_REVERSED` 改成 true；实测零位为 `0.0`
 - 场地：12 ft = 144 in，分 6 格，`ZONE_SIZE_INCHES = 24`
 - 控制增益：`DRIVE_KP = 1/500`、`TURN_KP = 1/2`
+- 航向锁定（无头模式核心）：`HEADING_KP = 1.20`、`HEADING_KD = 0.10`、修正上限 `MAX_HEADING_CORRECTION = 0.35`、角速度低通 `0.35`
 - 13 kg 重车参数：轮端功率爬升 `0.05`/循环、下降 `0.12`/循环；平移上限 `0.90`、旋转上限 `0.85`
 - 距离-功率标定表：2.00 m→0.80、2.25 m→0.82（`SHOOT_DISTANCES_M` / `SHOOT_POWERS`）
 
@@ -101,12 +103,13 @@ adb install -r TeamCode\build\outputs\apk\debug\TeamCode-debug.apk
 
 ## 7. 已实现项与状态
 
-1. `get_shooter_power_from_target_distance()`：基于 2.00 m–2.25 m 距离-功率表做分段线性插值与边界钳位。
-2. 炮台：`turret_heading_radians()` / `turret_set_heading_radians()` 按 0–360° 线性映射，无软件限位；
-   `turret_pose()` 修正了原先 Y 轴漏乘 `sin` 的坐标变换错误。
-3. `shoot_at_target()`：解算炮台指向并按距离给功率，带 `TURRET_SETTLE_SECONDS` 到位等待，未对准时归零。
-4. 场地坐标驱动 + 直线轨迹纠偏（cross-track / 航向 / 角速度阻尼），松杆时有单向阻尼制动。
-5. `auto_drive_get_path_to_target()`：按 6 格分区生成绕开中央区域的 L 形路径，到位后交还手动控制。
+1. `shooterPowerForDistance()`：基于 2.00 m–2.25 m 距离-功率表做分段线性插值与边界钳位。
+2. 炮台：`turretHeadingRadians()` / `turretSetHeadingRadians()` 按 0–360° 线性映射，无软件限位；
+   `turretPose()` 修正了原先 Y 轴漏乘 `sin` 的坐标变换错误。
+3. `shootAtTarget()`：解算炮台指向并按距离给功率，带 `TURRET_SETTLE_SECONDS` 到位等待，未对准时归零。
+4. 无头（field-centric）驾驶 + **航向锁定 PD**：每次开始平移锁存一次航向，之后只用旋转量把偏航拉回，
+   角速度做低通阻尼；松杆时有单向阻尼制动。**不做横向 cross-track 纠偏**——无头模式下它和航向保持互相打架。
+5. `buildPath()`：按 6 格分区生成绕开中央区域的 L 形路径，到位后交还手动控制。
 6. 里程计掉线时自动退回车体系驾驶，不让整局停摆。
 
 ## 8. 设备与部署（真机事实）
@@ -123,6 +126,10 @@ adb install -r TeamCode\build\outputs\apk\debug\TeamCode-debug.apk
 真机实测数据（2026-11-29 teleop 日志，13 kg 车）：平移 p95 约 930 mm/s，旋转 p95 约 177 °/s、
 峰值 431 °/s；驱动电机峰值电流 6.5–8.6 A；电池 13.02 V 最低掉到 9.11 V。航向逆时针为正已由
 「右摇杆正 → heading 递减」验证。
+
+航向修正有效性（2026-11-30 00:09 那次跑，103 条 `hold` 调试日志）：`corr` 与后续 `Δrate` 相关性 **−0.58**
+（强修正段 −0.64），说明符号正确、确实在抑制偏航；但 **17/42 帧顶在 0.15 的权限上限**，
+且旧实现的航向基准 45% 的采样点被重置（基准一直在追着漂移走），所以锁不住。这两点已在新版修正。
 
 ## 9. 改动约定
 
