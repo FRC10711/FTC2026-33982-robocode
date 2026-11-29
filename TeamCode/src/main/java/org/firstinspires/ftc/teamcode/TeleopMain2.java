@@ -6,6 +6,7 @@ import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.Gamepad;
 import com.qualcomm.robotcore.hardware.Servo;
@@ -13,6 +14,7 @@ import com.qualcomm.robotcore.hardware.VoltageSensor;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.CurrentUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit;
@@ -143,21 +145,23 @@ public class TeleopMain2 extends OpMode {
     private static final double SHOOTER_READY_TO_FEED_SECONDS = 0.15;
     /** 起转初段反转理球的时间。 */
     private static final double SHOOTER_CLEAR_JAM_SECONDS = 0.12;
-    /** 判速超时：无论用什么判据，超过这个时间都必须能发射。 */
-    private static final double SHOOTER_MAX_SPINUP_SECONDS = 3.0;
+    /** 硬超时：无论判据如何，超过这个时间都必须能发射。 */
+    private static final double SHOOTER_MAX_SPINUP_SECONDS = 5.0;
 
     /**
-     * shooter 是否接了编码器。
-     * <p>true：用转速差分判到速，最准，后续还能闭环保转速；
-     * false：用"时间模型 + 电压回落"间接判断——光有功率指令推不出转速，
-     * 但软启动曲线固定后起转时间可重复，且飞轮起转时电流大、电池被拉低，
-     * 加速到稳态后电流下降、电压回升，可作为到速的旁证。</p>
+     * shooter 是否接了编码器。没接时用<b>电流跌落</b>判到速：
+     * 飞轮加速阶段电流大，接近稳态后电流明显回落，这是比"电压回落"直接得多的信号
+     * （实测电压在起转 3 s 内一直趴在 -1.6 V，根本等不到回升）。
      */
     private static final boolean SHOOTER_ENCODER_AVAILABLE = false;
-    /** 无编码器时，软启动后至少再等这么久才供球（需实测标定）。 */
-    private static final double SHOOTER_SPINUP_SECONDS = 2.0;
-    /** 电压相对起转基准回升到该幅度以内，认为飞轮已进入稳态。 */
-    private static final double SHOOTER_VOLTAGE_RECOVERY_MARGIN = 0.45;
+    /** 拿不到电流反馈时退回的时间模型。 */
+    private static final double SHOOTER_SPINUP_SECONDS = 3.5;
+    /** 起转后至少转这么久才判稳态，避免开头电流本来就低导致误判。 */
+    private static final double SHOOTER_MIN_SPINUP_SECONDS = 0.8;
+    /** 电流从峰值跌到该比例以下，视为飞轮加速完成。 */
+    private static final double SHOOTER_CURRENT_DROP_RATIO = 0.45;
+    /** 峰值电流低于该值说明该 hub 不报电流，判据自动退回时间模型。 */
+    private static final double SHOOTER_PEAK_CURRENT_MIN_AMPS = 2.0;
 
     /** 炮台距离(m) → shooter 功率 标定表（分段线性插值）。 */
     private static final double[] SHOOT_DISTANCES_M = {2.00, 2.05, 2.12, 2.25};
@@ -230,6 +234,10 @@ public class TeleopMain2 extends OpMode {
     private int shooterStableLoops = 0;
     /** 起转瞬间的电池电压基准，用于判断电压是否已从跌落中回升。 */
     private double spinUpVoltageBase = NOMINAL_BATTERY_VOLTAGE;
+    /** shooter 电流反馈（无编码器时用它判断飞轮是否加速完成）。 */
+    private DcMotorEx leftShooterEx;
+    private double shooterCurrent = 0;
+    private double shooterCurrentPeak = 0;
 
     private final ElapsedTime turretMoveTimer = new ElapsedTime();
     private double lastTurretCommandDegrees = 0;
@@ -262,6 +270,7 @@ public class TeleopMain2 extends OpMode {
         pinpoint = hardwareMap.get(GoBildaPinpointDriver.class, "pinpoint");   // 控制 I2C 1
         turretServo = hardwareMap.get(Servo.class, "shooter_servo");           // 控制 servo 0
         battery = firstVoltageSensor();
+        leftShooterEx = leftShooter instanceof DcMotorEx ? (DcMotorEx) leftShooter : null;
 
         // 左右两侧电机镜像安装，方向统一由代码设定，Driver Station 上不要再勾反向
         frontLeftDrive.setDirection(DcMotorSimple.Direction.REVERSE);
@@ -579,6 +588,7 @@ public class TeleopMain2 extends OpMode {
      */
     private void updateIntakeAndShooter(Gamepad gamepad) {
         updateShooterVelocity();
+        updateShooterLoad();
         intakeRequested = gamepad.b;
 
         boolean trigger = gamepad.right_bumper || autoFire;
@@ -595,10 +605,17 @@ public class TeleopMain2 extends OpMode {
             spinUpVoltageBase = batteryVoltage();
             shooterStableLoops = 0;
             shooterVelocityPrev = 0;
+            shooterCurrentPeak = 0;
             setShooterState(ShooterState.SPINNING_UP);
         }
 
         shooterPower = rampShooterPower(shooterPower, shooterTargetPower());
+
+        if (shooterState == ShooterState.SPINNING_UP && loopCount % 5 == 0) {
+            Log.d(TAG, String.format(Locale.US, "spin t=%.2fs cur=%.2fA peak=%.2fA sag=%.2fV pwr=%.2f",
+                    jamTimer.seconds(), shooterCurrent, shooterCurrentPeak,
+                    spinUpVoltageBase - batteryVoltage(), shooterPower));
+        }
 
         if (shooterState == ShooterState.SPINNING_UP && shooterAtSpeed()) {
             setShooterState(ShooterState.READY);
@@ -682,8 +699,9 @@ public class TeleopMain2 extends OpMode {
      * 飞轮到速判定，按可用反馈分三种情况：
      * <ul>
      *   <li>接了编码器：转速不再上升；</li>
-     *   <li>没接编码器：软启动完成后，等电池电压从起转跌落中回升；</li>
-     *   <li>无论哪种，超过 {@link #SHOOTER_MAX_SPINUP_SECONDS} 一律放行，绝不卡住发射。</li>
+     *   <li>没接编码器：电流从起转峰值明显回落（飞轮加速完成）；</li>
+     *   <li>该 hub 不报电流：退回时间模型；</li>
+     *   <li>无论哪种，超过 {@link #SHOOTER_MAX_SPINUP_SECONDS} 一律放行。</li>
      * </ul>
      */
     private boolean shooterAtSpeed() {
@@ -694,11 +712,26 @@ public class TeleopMain2 extends OpMode {
         if (SHOOTER_ENCODER_AVAILABLE) {
             return isShooterAtSpeed();
         }
-        if (elapsed < SHOOTER_SPINUP_SECONDS) {
+        if (shooterCurrentPeak < SHOOTER_PEAK_CURRENT_MIN_AMPS) {
+            return elapsed >= SHOOTER_SPINUP_SECONDS; // 读不到电流，用时间模型
+        }
+        if (elapsed < SHOOTER_MIN_SPINUP_SECONDS) {
             return false;
         }
-        double sag = spinUpVoltageBase - batteryVoltage();
-        return sag < SHOOTER_VOLTAGE_RECOVERY_MARGIN;
+        return shooterCurrent < shooterCurrentPeak * SHOOTER_CURRENT_DROP_RATIO;
+    }
+
+    /** 采集 shooter 电流；拿不到就退化成时间模型。 */
+    private void updateShooterLoad() {
+        if (leftShooterEx == null) {
+            return;
+        }
+        try {
+            shooterCurrent = leftShooterEx.getCurrent(CurrentUnit.AMPS);
+            shooterCurrentPeak = Math.max(shooterCurrentPeak, shooterCurrent);
+        } catch (RuntimeException e) {
+            leftShooterEx = null; // 该 hub 不提供电流反馈
+        }
     }
 
     private void applyIdleOrIntake() {
@@ -1079,8 +1112,7 @@ public class TeleopMain2 extends OpMode {
                 wrapDegrees360(AngleUnit.DEGREES.fromRadians(turretHeadingRadians())),
                 turretServo.getPosition());
         telemetry.addData("battery", "%.2f V  drive=%.0f%%", batteryVoltage(), drivePowerScale() * 100);
-        telemetry.addData("shooter", "%s  pwr=%.2f  t=%.1fs  sag=%.2fV  intake=%.2f",
-                shooterState, shooterPower, jamTimer.seconds(),
-                spinUpVoltageBase - batteryVoltage(), intake.getPower());
+        telemetry.addData("shooter", "%s  pwr=%.2f  t=%.1fs  cur=%.1fA  intake=%.2f",
+                shooterState, shooterPower, jamTimer.seconds(), shooterCurrent, intake.getPower());
     }
 }
