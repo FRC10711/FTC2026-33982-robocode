@@ -143,6 +143,8 @@ public class TeleopMain2 extends OpMode {
     private static final double SHOOTER_READY_TO_FEED_SECONDS = 0.15;
     /** 起转初段反转理球的时间。 */
     private static final double SHOOTER_CLEAR_JAM_SECONDS = 0.12;
+    /** 判速超时：编码器异常时也必须能发射，超时直接进入供球。 */
+    private static final double SHOOTER_MAX_SPINUP_SECONDS = 3.0;
 
     /** 炮台距离(m) → shooter 功率 标定表（分段线性插值）。 */
     private static final double[] SHOOT_DISTANCES_M = {2.00, 2.05, 2.12, 2.25};
@@ -582,7 +584,8 @@ public class TeleopMain2 extends OpMode {
 
         shooterPower = rampShooterPower(shooterPower, shooterTargetPower());
 
-        if (shooterState == ShooterState.SPINNING_UP && isShooterAtSpeed()) {
+        if (shooterState == ShooterState.SPINNING_UP
+                && (isShooterAtSpeed() || jamTimer.seconds() >= SHOOTER_MAX_SPINUP_SECONDS)) {
             shooterState = ShooterState.READY;
             shooterTimer.reset();
         } else if (shooterState == ShooterState.READY
