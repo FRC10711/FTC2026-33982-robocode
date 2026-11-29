@@ -1,5 +1,7 @@
 package org.firstinspires.ftc.teamcode;
 
+import android.util.Log;
+
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
@@ -34,6 +36,8 @@ import java.util.List;
 @TeleOp(name = "Teleop 1145 test", group = "Robot")
 public class TeleopMain2 extends OpMode {
 
+    private static final String TAG = "TeleopMain2";
+
     // ==================== 场地常量 ====================
 
     /** 场地 12 ft = 144 in，按 6 格划分。 */
@@ -56,8 +60,6 @@ public class TeleopMain2 extends OpMode {
     private static final double TURRET_TRAVEL_DEGREES = 360.0;
     /** 舵机位置增大时炮台顺时针转；实际装反就改成 true。 */
     private static final boolean TURRET_SERVO_REVERSED = false;
-    /** 舵机位置 0.0 时炮台相对车头的角度，用于机械零位校准。 */
-    private static final double TURRET_ZERO_OFFSET_DEGREES = 0.0;
     /** dpad 点动步长（每循环），50 Hz 下约 100°/s。 */
     private static final double TURRET_JOG_DEGREES_PER_LOOP = 2.0;
     /** 舵机行程时间估计：指令变化后先等这么久再允许开炮。 */
@@ -80,11 +82,18 @@ public class TeleopMain2 extends OpMode {
 
     // ==================== 直线轨迹纠偏（仅纯平移时生效） ====================
 
-    private static final double CROSS_TRACK_KP = 0.0015;   // 横向残差增益 1/mm
-    private static final double TRAJECTORY_HEADING_KP = 0.50;
-    private static final double TRAJECTORY_HEADING_KD = 0.04;
-    private static final double MAX_CORRECTION_POWER = 0.20; // 纠偏权限上限
+    private static final double CROSS_TRACK_KP = 0.0012;   // 横向残差增益 1/mm
+    private static final double TRAJECTORY_HEADING_KP = 0.60;
+    private static final double TRAJECTORY_HEADING_KD = 0.08;
+    private static final double MAX_CORRECTION_POWER = 0.15; // 纠偏权限上限
     private static final double JOYSTICK_DIRECTION_CHANGE_THRESHOLD = 0.15;
+
+    /** 机械跑偏补偿：恒定偏置（正 = 向右修），抵消整车重心造成的固定偏航。 */
+    private static final double YAW_TRIM_POWER = 0.0;
+    /** 角速度低通系数（0–1，越小越平滑），抑制里程计噪声引起的抖动。 */
+    private static final double HEADING_RATE_FILTER = 0.25;
+    /** 调试日志间隔（循环数），0 = 关闭。 */
+    private static final int DEBUG_LOG_EVERY_LOOPS = 25;
 
     // ==================== 松杆阻尼制动 ====================
 
@@ -165,6 +174,8 @@ public class TeleopMain2 extends OpMode {
 
     private final ElapsedTime turret_move_timer = new ElapsedTime();
     private double last_turret_command_degrees = 0;
+    /** 零位：init 时舵机所在位置即"炮台正朝车头"，所有角度以它为基准。 */
+    private double turret_home_position = 0.0;
 
     private List<DriveTarget> current_path = null;
 
@@ -174,6 +185,8 @@ public class TeleopMain2 extends OpMode {
     private double trajectory_heading_rad = 0;
     private double last_command_forward = 0;
     private double last_command_right = 0;
+    private double heading_rate_filtered = 0;
+    private int loop_count = 0;
 
     // 里程计
     private boolean odometry_ok = true;
@@ -210,8 +223,10 @@ public class TeleopMain2 extends OpMode {
         init_odometry();
         reset_drive_output();
 
-        turret_set_heading_radians(0); // 开机把炮台摆回车头方向
+        // 记录零位：此刻舵机所在位置即"炮台正朝车头"，开机不主动拨动炮台
+        turret_home_position = turret_servo.getPosition();
         turret_move_timer.reset();
+        Log.i(TAG, "turret home position = " + turret_home_position);
     }
 
     @Override
@@ -245,6 +260,7 @@ public class TeleopMain2 extends OpMode {
 
         update_intake_and_shooter(gamepad1);
         update_telemetry(robot_pose);
+        loop_count++;
     }
 
     @Override
@@ -404,6 +420,7 @@ public class TeleopMain2 extends OpMode {
         trajectory_heading_rad = 0;
         last_command_forward = 0;
         last_command_right = 0;
+        heading_rate_filtered = 0;
     }
 
     /**
@@ -431,12 +448,27 @@ public class TeleopMain2 extends OpMode {
         double lateral_error_mm = -dx * Math.sin(trajectory_direction_rad)
                 + dy * Math.cos(trajectory_direction_rad);
         double heading_error_rad = AngleUnit.normalizeRadians(heading - trajectory_heading_rad);
-        double heading_rate = pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS);
+
+        double heading_rate_raw = pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS);
+        heading_rate_filtered += HEADING_RATE_FILTER * (heading_rate_raw - heading_rate_filtered);
 
         // 三项同号：左偏 / 左转 / 逆时针角速度都为正，对应顺时针修正
-        double correction = CROSS_TRACK_KP * lateral_error_mm
+        double correction = YAW_TRIM_POWER
+                + CROSS_TRACK_KP * lateral_error_mm
                 + TRAJECTORY_HEADING_KP * heading_error_rad
-                + TRAJECTORY_HEADING_KD * heading_rate;
+                + TRAJECTORY_HEADING_KD * heading_rate_filtered;
+
+        if (DEBUG_LOG_EVERY_LOOPS > 0 && loop_count % DEBUG_LOG_EVERY_LOOPS == 0) {
+            Log.d(TAG, String.format(java.util.Locale.US,
+                    "corr hdg=%.1f h0=%.1f lat=%.0fmm spread=%.1fdeg rate=%.2f cmd=(%.2f,%.2f) corr=%.3f",
+                    AngleUnit.DEGREES.fromRadians(heading),
+                    AngleUnit.DEGREES.fromRadians(trajectory_heading_rad),
+                    lateral_error_mm,
+                    AngleUnit.DEGREES.fromRadians(heading_error_rad),
+                    heading_rate_filtered,
+                    forward, right, correction));
+        }
+
         return clamp(correction, MAX_CORRECTION_POWER);
     }
 
@@ -516,21 +548,23 @@ public class TeleopMain2 extends OpMode {
 
     // ==================== 炮台与瞄准 ====================
 
-    /** 由舵机位置换算出炮台相对车头的角度（弧度）。 */
+    /** 由舵机位置换算出炮台相对车头的角度（弧度），基准是 init 时登记的零位。 */
     private double turret_heading_radians() {
-        double position = TURRET_SERVO_REVERSED ? 1.0 - turret_servo.getPosition() : turret_servo.getPosition();
-        double degrees = position * TURRET_TRAVEL_DEGREES + TURRET_ZERO_OFFSET_DEGREES;
-        return AngleUnit.RADIANS.fromDegrees(wrap_degrees_360(degrees));
+        double offset = turret_servo.getPosition() - turret_home_position;
+        if (TURRET_SERVO_REVERSED) {
+            offset = -offset;
+        }
+        return AngleUnit.RADIANS.fromDegrees(wrap_degrees_360(offset * TURRET_TRAVEL_DEGREES));
     }
 
     /** 指令炮台转到相对车头的指定角度。360° 行程只做归一，不做限位。 */
     private void turret_set_heading_radians(double heading_radians) {
         double degrees = wrap_degrees_360(AngleUnit.DEGREES.fromRadians(heading_radians));
-        double position = wrap_degrees_360(degrees - TURRET_ZERO_OFFSET_DEGREES) / TURRET_TRAVEL_DEGREES;
+        double offset = degrees / TURRET_TRAVEL_DEGREES;
         if (TURRET_SERVO_REVERSED) {
-            position = 1.0 - position;
+            offset = -offset;
         }
-        turret_servo.setPosition(clamp01(position));
+        turret_servo.setPosition(wrap01(turret_home_position + offset));
 
         if (Math.abs(wrap_degrees_180(degrees - last_turret_command_degrees)) > 1.0) {
             last_turret_command_degrees = degrees; // 指令变化，重新计时
@@ -538,7 +572,11 @@ public class TeleopMain2 extends OpMode {
         }
     }
 
-    /** dpad 左右点动炮台。 */
+    /**
+     * dpad 左右点动炮台。只在点动时下发指令：
+     * 位置型舵机的 PWM 会由 RC 持续保持，无需每循环重发；
+     * 万一是连续旋转型舵机，每循环重发反而会让它一直转。
+     */
     private void update_turret(Gamepad gamepad) {
         if (gamepad.dpad_right) {
             turret_set_heading_radians(turret_heading_radians()
@@ -815,8 +853,10 @@ public class TeleopMain2 extends OpMode {
         return Math.max(-limit, Math.min(limit, value));
     }
 
-    private static double clamp01(double value) {
-        return Math.max(0.0, Math.min(1.0, value));
+    /** 归一化到 [0, 1)。 */
+    private static double wrap01(double value) {
+        double wrapped = value % 1.0;
+        return wrapped < 0 ? wrapped + 1.0 : wrapped;
     }
 
     /** 归一化到 [0, 360)。 */
