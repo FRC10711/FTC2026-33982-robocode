@@ -143,8 +143,21 @@ public class TeleopMain2 extends OpMode {
     private static final double SHOOTER_READY_TO_FEED_SECONDS = 0.15;
     /** 起转初段反转理球的时间。 */
     private static final double SHOOTER_CLEAR_JAM_SECONDS = 0.12;
-    /** 判速超时：编码器异常时也必须能发射，超时直接进入供球。 */
+    /** 判速超时：无论用什么判据，超过这个时间都必须能发射。 */
     private static final double SHOOTER_MAX_SPINUP_SECONDS = 3.0;
+
+    /**
+     * shooter 是否接了编码器。
+     * <p>true：用转速差分判到速，最准，后续还能闭环保转速；
+     * false：用"时间模型 + 电压回落"间接判断——光有功率指令推不出转速，
+     * 但软启动曲线固定后起转时间可重复，且飞轮起转时电流大、电池被拉低，
+     * 加速到稳态后电流下降、电压回升，可作为到速的旁证。</p>
+     */
+    private static final boolean SHOOTER_ENCODER_AVAILABLE = false;
+    /** 无编码器时，软启动后至少再等这么久才供球（需实测标定）。 */
+    private static final double SHOOTER_SPINUP_SECONDS = 2.0;
+    /** 电压相对起转基准回升到该幅度以内，认为飞轮已进入稳态。 */
+    private static final double SHOOTER_VOLTAGE_RECOVERY_MARGIN = 0.45;
 
     /** 炮台距离(m) → shooter 功率 标定表（分段线性插值）。 */
     private static final double[] SHOOT_DISTANCES_M = {2.00, 2.05, 2.12, 2.25};
@@ -215,6 +228,8 @@ public class TeleopMain2 extends OpMode {
     private double shooterVelocity = 0;
     private double shooterVelocityPrev = 0;
     private int shooterStableLoops = 0;
+    /** 起转瞬间的电池电压基准，用于判断电压是否已从跌落中回升。 */
+    private double spinUpVoltageBase = NOMINAL_BATTERY_VOLTAGE;
 
     private final ElapsedTime turretMoveTimer = new ElapsedTime();
     private double lastTurretCommandDegrees = 0;
@@ -568,7 +583,7 @@ public class TeleopMain2 extends OpMode {
 
         boolean trigger = gamepad.right_bumper || autoFire;
         if (!trigger) {
-            shooterState = ShooterState.IDLE;
+            setShooterState(ShooterState.IDLE);
             shooterPower = 0;
             autoFire = false;
             applyIdleOrIntake();
@@ -576,21 +591,21 @@ public class TeleopMain2 extends OpMode {
         }
 
         if (shooterState == ShooterState.IDLE) {
-            shooterState = ShooterState.SPINNING_UP;
             jamTimer.reset();
+            spinUpVoltageBase = batteryVoltage();
             shooterStableLoops = 0;
             shooterVelocityPrev = 0;
+            setShooterState(ShooterState.SPINNING_UP);
         }
 
         shooterPower = rampShooterPower(shooterPower, shooterTargetPower());
 
-        if (shooterState == ShooterState.SPINNING_UP
-                && (isShooterAtSpeed() || jamTimer.seconds() >= SHOOTER_MAX_SPINUP_SECONDS)) {
-            shooterState = ShooterState.READY;
+        if (shooterState == ShooterState.SPINNING_UP && shooterAtSpeed()) {
+            setShooterState(ShooterState.READY);
             shooterTimer.reset();
         } else if (shooterState == ShooterState.READY
                 && shooterTimer.seconds() >= SHOOTER_READY_TO_FEED_SECONDS) {
-            shooterState = ShooterState.FEEDING;
+            setShooterState(ShooterState.FEEDING);
         }
 
         leftShooter.setPower(shooterPower);
@@ -604,6 +619,17 @@ public class TeleopMain2 extends OpMode {
         } else {
             intake.setPower(0);
         }
+    }
+
+    /** 状态迁移打点，便于事后从 logcat 标定真实起转时间。 */
+    private void setShooterState(ShooterState next) {
+        if (shooterState == next) {
+            return;
+        }
+        Log.i(TAG, String.format(Locale.US, "shooter %s -> %s  t=%.2fs  sag=%.2fV  pwr=%.2f",
+                shooterState, next, jamTimer.seconds(),
+                spinUpVoltageBase - batteryVoltage(), shooterPower));
+        shooterState = next;
     }
 
     /**
@@ -642,7 +668,7 @@ public class TeleopMain2 extends OpMode {
         lastShooterTickTime = now;
     }
 
-    /** 连续若干循环转速几乎不再上升，即认为飞轮到速。 */
+    /** 连续若干循环转速几乎不再上升，即认为飞轮到速（仅在接了编码器时使用）。 */
     private boolean isShooterAtSpeed() {
         double reference = Math.max(Math.abs(shooterVelocity), 1.0);
         double change = Math.abs(shooterVelocity - shooterVelocityPrev);
@@ -650,6 +676,29 @@ public class TeleopMain2 extends OpMode {
                 ? shooterStableLoops + 1 : 0;
         shooterVelocityPrev = shooterVelocity;
         return shooterStableLoops >= SHOOTER_STABLE_LOOPS_REQUIRED;
+    }
+
+    /**
+     * 飞轮到速判定，按可用反馈分三种情况：
+     * <ul>
+     *   <li>接了编码器：转速不再上升；</li>
+     *   <li>没接编码器：软启动完成后，等电池电压从起转跌落中回升；</li>
+     *   <li>无论哪种，超过 {@link #SHOOTER_MAX_SPINUP_SECONDS} 一律放行，绝不卡住发射。</li>
+     * </ul>
+     */
+    private boolean shooterAtSpeed() {
+        double elapsed = jamTimer.seconds();
+        if (elapsed >= SHOOTER_MAX_SPINUP_SECONDS) {
+            return true;
+        }
+        if (SHOOTER_ENCODER_AVAILABLE) {
+            return isShooterAtSpeed();
+        }
+        if (elapsed < SHOOTER_SPINUP_SECONDS) {
+            return false;
+        }
+        double sag = spinUpVoltageBase - batteryVoltage();
+        return sag < SHOOTER_VOLTAGE_RECOVERY_MARGIN;
     }
 
     private void applyIdleOrIntake() {
@@ -1030,7 +1079,8 @@ public class TeleopMain2 extends OpMode {
                 wrapDegrees360(AngleUnit.DEGREES.fromRadians(turretHeadingRadians())),
                 turretServo.getPosition());
         telemetry.addData("battery", "%.2f V  drive=%.0f%%", batteryVoltage(), drivePowerScale() * 100);
-        telemetry.addData("shooter", "%s  pwr=%.2f  vel=%.0f tick/s  intake=%.2f",
-                shooterState, shooterPower, shooterVelocity, intake.getPower());
+        telemetry.addData("shooter", "%s  pwr=%.2f  t=%.1fs  sag=%.2fV  intake=%.2f",
+                shooterState, shooterPower, jamTimer.seconds(),
+                spinUpVoltageBase - batteryVoltage(), intake.getPower());
     }
 }
