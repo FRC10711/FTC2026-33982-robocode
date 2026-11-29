@@ -1,0 +1,134 @@
+# FtcRobotController — FTC 2026 赛季机器人代码
+
+FIRST Tech Challenge 官方 SDK 仓库（**v12.0**）的团队工作副本。
+上游：<https://github.com/FIRST-Tech-Challenge/FtcRobotController.git>，`origin` 仍指向上游，**推不动**——团队远端需另行配置。
+
+## 1. 目录结构
+
+| 路径 | 说明 |
+|---|---|
+| `TeamCode/` | **团队代码唯一开发位置**，所有 OpMode 写在这里 |
+| `TeamCode/src/main/java/org/firstinspires/ftc/teamcode/` | OpMode 包目录 |
+| `FtcRobotController/` | SDK 本体 + 官方示例 `external/samples/`，**只读参考，不改** |
+| `build.common.gradle` | 共享构建配置（compileSdk 30 / minSdk 24 / targetSdk 28 / Java 8） |
+| `build.dependencies.gradle` | FTC 依赖版本（`org.firstinspires.ftc:*:12.0.0`） |
+| `local.properties` | 本机 Android SDK 路径，**已被 .gitignore 排除**，不入库 |
+| `gradlew` / `gradlew.bat` | Gradle Wrapper 9.1.0 |
+
+## 2. 现有 OpMode
+
+| 文件 | `@TeleOp` 名 | 说明 |
+|---|---|---|
+| `TeleopMain2.java` | `Teleop 1145 test` | 麦轮底盘 + goBILDA Pinpoint 场地坐标驱动 + 360° 炮台 + 发射/吸球状态机 |
+
+## 3. 硬件配置（Driver Station 上的 name 必须逐字一致）
+
+真机当前使用的配置：`/sdcard/FIRST/Test1121.xml`（另有旧的 `33982robot.xml`）。
+
+| 配置名 | 类型 | 挂载 | 方向 | 备注 |
+|---|---|---|---|---|
+| `front_left_drive` | DcMotor | 控制 Hub motor 0 | **REVERSE** | goBILDA 5202 |
+| `back_left_drive` | DcMotor | 控制 Hub motor 1 | **REVERSE** | goBILDA 5202 |
+| `left_shooter` | DcMotor | 控制 Hub motor 2 | **REVERSE** | goBILDA 5202 |
+| `intake` | DcMotor | 控制 Hub motor 3 | FORWARD | goBILDA 5202 |
+| `front_right_drive` | DcMotor | 扩展 Hub motor 0 | FORWARD | goBILDA 5202 |
+| `back_right_drive` | DcMotor | 扩展 Hub motor 1 | FORWARD | goBILDA 5202 |
+| `right_shooter` | DcMotor | 扩展 Hub motor 2 | FORWARD | goBILDA 5202 |
+| `shooter_servo` | Servo | 控制 Hub **servo 0** | — | 炮台，**360° 位置型**，无拖链、无软件限位 |
+| `pinpoint` | GoBildaPinpointDriver | 控制 Hub I2C bus 1 / port 0 | — | 里程计 |
+
+方向由代码 `init()` 里的 `setDirection(...)` 设置，Driver Station 上**不用**再勾反向。
+
+**注意**：扩展 Hub 未连接时，`hardwareMap.get(..., "front_right_drive")` 会抛
+`IllegalArgumentException`，OpMode 在 init 阶段直接终止；RC 日志会先打
+`Expansion Hub 2 was missing at startup. Robot Restart required for hub operation.`
+这种情况需要插好 RS485 线并重启机器人，改代码没用。
+
+## 4. 手柄映射（gamepad1）
+
+| 输入 | 动作 |
+|---|---|
+| 左摇杆 Y/X | 场地坐标系平移（Y 取反后传入） |
+| 右摇杆 X | 原地旋转 |
+| `b` | 吸球：`intake` 正转 + 双 shooter 反转 0.5 |
+| `right_bumper` | 发射：shooter 功率 1，触发供球状态机 |
+| `dpad_left` / `dpad_right` | 炮台点动，每循环 2°（约 100°/s） |
+
+发射状态机（shooter 功率 > 0 时按计时器分三段）：`<0.1s` intake 反转理球 → `<5s` 停 → `≥5s` 正转供球。
+
+自动路径（`auto_drive_run_with_condition`）与自动对靶（`shoot_at_target`）已实现但**默认注释**，
+需要时在 `loop()` 里取消注释并绑定按键。
+
+## 5. 关键常量
+
+- Pinpoint 安装偏差：`X_POT_OFFSET_LEFT_MM = 104.9`、`Y_POT_OFFSET_FORWARD_MM = 72.311`
+- 炮台相对底盘：`TURRET_OFFSET_X_MM = -110.737`、`TURRET_OFFSET_Y_MM = 0`
+- 炮台行程：`0°–360°`，线性映射到 servo `0.0–1.0`，**不做钳位**
+- 炮台标定：`TURRET_SERVO_REVERSED`（舵机装反时改 true）、`TURRET_ZERO_OFFSET_DEGREES`（机械零位）
+- 场地：12 ft = 144 in，分 6 格，`ZONE_SIZE_INCHES = 24`
+- 控制增益：`DRIVE_KP = 1/500`、`TURN_KP = 1/2`
+- 13 kg 重车参数：轮端功率爬升 `0.05`/循环、下降 `0.12`/循环；平移上限 `0.90`、旋转上限 `0.85`
+- 距离-功率标定表：2.00 m→0.80、2.25 m→0.82（`SHOOT_DISTANCES_M` / `SHOOT_POWERS`）
+
+## 6. 构建与验证
+
+```powershell
+# Gradle 9.1.0 不支持 JDK 27，必须用 JDK 21
+$env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.11.10-hotspot"
+Set-Location "D:\projectD03\FRC\FTC\2026\program\FtcRobotController"
+
+# 只验证 Java 编译（最快，日常用这个）
+.\gradlew.bat :TeamCode:compileDebugJavaWithJavac
+
+# 打包 APK（实测可直接成功，不需要 NDK）
+.\gradlew.bat :TeamCode:assembleDebug
+
+# 部署到 Control Hub
+adb connect 192.168.43.1:5555
+adb install -r TeamCode\build\outputs\apk\debug\TeamCode-debug.apk
+```
+
+前置条件：
+
+| 项 | 状态 / 要求 |
+|---|---|
+| JDK | **21**（Adoptium 或 Android Studio 自带 JBR）；系统默认 JDK 27 **不能用** |
+| `platforms;android-30` | compileSdk 30 必需，已安装 |
+| `ndk;21.3.6528147` | 未安装，但 `assembleDebug` 实测可产出 APK（约 49 MB），不阻塞 |
+| Gradle | 9.1.0，Wrapper 自动下载 |
+
+产物：`TeamCode/build/outputs/apk/debug/TeamCode-debug.apk`
+
+## 7. 已实现项与状态
+
+1. `get_shooter_power_from_target_distance()`：基于 2.00 m–2.25 m 距离-功率表做分段线性插值与边界钳位。
+2. 炮台：`turret_heading_radians()` / `turret_set_heading_radians()` 按 0–360° 线性映射，无软件限位；
+   `turret_pose()` 修正了原先 Y 轴漏乘 `sin` 的坐标变换错误。
+3. `shoot_at_target()`：解算炮台指向并按距离给功率，带 `TURRET_SETTLE_SECONDS` 到位等待，未对准时归零。
+4. 场地坐标驱动 + 直线轨迹纠偏（cross-track / 航向 / 角速度阻尼），松杆时有单向阻尼制动。
+5. `auto_drive_get_path_to_target()`：按 6 格分区生成绕开中央区域的 L 形路径，到位后交还手动控制。
+6. 里程计掉线时自动退回车体系驾驶，不让整局停摆。
+
+## 8. 设备与部署（真机事实）
+
+| 项 | 值 |
+|---|---|
+| Control Hub | `adb connect 192.168.43.1:5555`，Android 7.1.2 |
+| RC app | `com.qualcomm.ftcrobotcontroller` 12.0 |
+| TeamCode APK 包名 | 与 RC **相同**（`build.common.gradle` 里 `applicationId 'com.qualcomm.ftcrobotcontroller'`），安装即覆盖 RC |
+| 机器人上的 OnBot Java | `/sdcard/FIRST/java/src/org/firstinspires/ftc/teamcode/`，与仓库代码**已经分叉** |
+| teleop 日志 | `/sdcard/FIRST/logs/teleop_*.csv`（逐电机电流/功率、电池电压、位姿、按键） |
+| match 日志 | `/sdcard/FIRST/matchlogs/*.txt`（每次 OpMode 的 logcat） |
+
+真机实测数据（2026-11-29 teleop 日志，13 kg 车）：平移 p95 约 930 mm/s，旋转 p95 约 177 °/s、
+峰值 431 °/s；驱动电机峰值电流 6.5–8.6 A；电池 13.02 V 最低掉到 9.11 V。航向逆时针为正已由
+「右摇杆正 → heading 递减」验证。
+
+## 9. 改动约定
+
+- 新 OpMode 一律放 `TeamCode/src/main/java/org/firstinspires/ftc/teamcode/`，`package org.firstinspires.ftc.teamcode;`
+- 不修改 `build.common.gradle`、`build.dependencies.gradle`、`build.gradle` 的 FTC 版本号——随 SDK 升级。
+- 不使用 `@Disabled` 的 OpMode 不会出现在 Driver Station 列表。
+- 自定义构建配置写在 `TeamCode/build.gradle`，不要改共享文件。
+- 提交前至少跑通 `:TeamCode:compileDebugJavaWithJavac`。
+- 仓库代码与 OnBot Java 那份是两个分支，改完记得决定哪边是真源，别两边各改一版。
