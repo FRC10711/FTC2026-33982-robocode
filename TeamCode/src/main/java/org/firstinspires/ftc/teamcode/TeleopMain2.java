@@ -90,17 +90,28 @@ public class TeleopMain2 extends OpMode {
     final DriveTarget GARDEN_BLUE = new DriveTarget(new Pose2D(DistanceUnit.MM,  1560, -1620, AngleUnit.DEGREES, 0), 150, 30);
 
     final DriveTarget LOADING_ZONE_RED  = new DriveTarget(get_zone_pose( 1.5,  2.5, 0), 50);
-    final DriveTarget LOADING_ZONE_BLUE = new DriveTarget(get_zone_pose(-1.5, -2.5, 180), 50);
+    final DriveTarget LOADING_ZONE_BLUE0 = new DriveTarget(get_zone_pose(-1.5, -2.5, 180), 50);
+    final DriveTarget LOADING_ZONE_BLUE1 = new DriveTarget(get_zone_pose(-1.0, -2.5, 180), 50);
+    final DriveTarget LOADING_ZONE_BLUE2 = new DriveTarget(get_zone_pose(-1.0, -2.5, 180), 50);
 
     final Task AUTO_BLUE1 = new SequentialTasks(
         new AutoDriveToTarget(SCORE_TARGET_BLUE0),
-        new RunShooterVelocitySeconds(1000, 4),
+        new RunShooterVelocitySeconds(1000, 3),
         new AutoDriveToTarget(GARDEN_BLUE),
-        new RunIntakeSeconds(6),
+        new RunIntakeSeconds(3),
         new AutoDriveToTarget(SCORE_TARGET_BLUE1),
-        new RunShooterVelocitySeconds(1000, 6),
-        new AutoDriveToTarget(LOADING_ZONE_BLUE)
+        new RunShooterVelocitySeconds(1000, 3),
+        new AutoDriveToTarget(LOADING_ZONE_BLUE1)
     );
+
+    final Task AUTO_BLUE2 = new SequentialTasks(
+            new WaitSeconds(15),
+            new AutoDriveToTarget(SCORE_TARGET_BLUE1),
+            new RunShooterVelocitySeconds(1000, 3),
+        new AutoDriveToTarget(LOADING_ZONE_BLUE2)
+    );
+
+    final Task SELECTED_AUTO = AUTO_BLUE2;
 
     // Robot dimension
     //
@@ -231,9 +242,9 @@ public class TeleopMain2 extends OpMode {
         loop_update_state_variables();
 
         if (gamepad.leftTriggerWasPressed()) {
-            AUTO_BLUE1.run(true);
-        } else if (gamepad.left_trigger > 0.5) {
-            AUTO_BLUE1.run(false);
+            SELECTED_AUTO.run(true);
+        } else if (gamepad.left_trigger_pressed) {
+            SELECTED_AUTO.run(false);
             auto_drive.run();
             intake_shooter.apply_motor_control();
         } else {
@@ -344,6 +355,21 @@ public class TeleopMain2 extends OpMode {
         }
     }
 
+    class WaitSeconds implements Task {
+        final ElapsedTime timer = new ElapsedTime();
+
+        final double seconds;
+
+        WaitSeconds(double seconds) {
+            this.seconds = seconds;
+        }
+
+        public boolean run(boolean start) {
+            if (start) timer.reset();
+            return timer.seconds() > seconds;
+        }
+    }
+
     class RunIntakeSeconds implements Task {
         final double seconds;
         final ElapsedTime timer = new ElapsedTime();
@@ -378,7 +404,6 @@ public class TeleopMain2 extends OpMode {
         }
 
         public boolean run(boolean start) {
-            telemetry.addData("task idx", index);
             if (start) {
                 finished = false;
                 index = 0;
