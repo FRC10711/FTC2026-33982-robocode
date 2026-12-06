@@ -1,6 +1,7 @@
 package org.firstinspires.ftc.teamcode;
 
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
+import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
@@ -12,7 +13,6 @@ import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
-import org.firstinspires.ftc.robotcore.external.navigation.CurrentUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 
@@ -53,12 +53,15 @@ public class TeleopMain2 extends OpMode {
 
     static final boolean USE_INDEXER = false;
 
-    static final double SHOOTER_MOTOR_RAMP_UP_TIME = 4;
-    static final double SHOOTER_MOTOR_NEEDS_RAMPING_CURRENT_THRESHOLD = 0.15;
-//    static final double SHOOTER_MOTOR_MAX_VELOCITY_TPS = 2400;   // 6000 (rpm) / 60 (sec) * 28 (ppr) * (24 / 28) (gear ratio)
+    static final double SHOOTER_PRE_CLEAR_TIME_SECONDS = 0.10;
+    // static final double SHOOTER_MOTOR_MAX_VELOCITY_TPS = 2400;   // 6000 (rpm) / 60 (sec) * 28 (ppr) * (24 / 28) (gear ratio)
     static final double SHOOTER_MOTOR_MAX_VELOCITY_TPS = 1600;   // based on encoder reading
-    static final double SHOOTER_AT_VELOCITY_TOLERANCE_TPS = 30;
-    final PIDFCoefficients SHOOTER_PIDF = new PIDFCoefficients(15, 2, 3, 0);  // default values are 10, 3, 0, 0
+    // 左右飞轮转速都 >= (目标转速 - SHOOTER_ENTER_SHOOT_TOLERANCE_TPS) 时进入 SHOOT 供弹
+    static final double SHOOTER_ENTER_SHOOT_TOLERANCE_TPS = 60;
+    // SHOOT 状态下任一飞轮转速 < (目标转速 - SHOOTER_EXIT_SHOOT_DROP_TPS) 时退回 ACCELERATE 停供弹回速
+    static final double SHOOTER_EXIT_SHOOT_DROP_TPS = 120;
+    // 带前馈 F 的速度闭环参数（消除纯积分超调，加快连发掉速后的回速响应）
+    final PIDFCoefficients SHOOTER_PIDF = new PIDFCoefficients(40.0, 1.5, 3.0, 20.5);
 
     static final double TARGET_AIM_HEADING_TOLERANCE_DEGREES = 1;
 
@@ -136,7 +139,8 @@ public class TeleopMain2 extends OpMode {
         double dt = 0;
         double left_shooter_tps = 0;
         double right_shooter_tps = 0;
-        double d_left_current = 0;
+        double left_shooter_vel_tps = 0;
+        double right_shooter_vel_tps = 0;
         double vel_x = 0;
         double vel_y = 0;
         Pose2D robot_pose;
@@ -144,7 +148,6 @@ public class TeleopMain2 extends OpMode {
         double prev_time = 0;
         int left_shooter_prev_ticks = 0;
         int right_shooter_prev_ticks = 0;
-        double prev_left_current = 0;
 
         void update() {
             pinpoint.update();
@@ -153,20 +156,24 @@ public class TeleopMain2 extends OpMode {
 
             int left_shooter_ticks  = leftShooter.getCurrentPosition();
             int right_shooter_ticks = rightShooter.getCurrentPosition();
-            double left_current = leftShooter.getCurrent(CurrentUnit.AMPS);
-            left_shooter_tps  = (left_shooter_ticks  - left_shooter_prev_ticks)  / dt;
-            right_shooter_tps = (right_shooter_ticks - right_shooter_prev_ticks) / dt;
+            left_shooter_vel_tps  = leftShooter.getVelocity();
+            right_shooter_vel_tps = rightShooter.getVelocity();
+
+            if (dt > 0) {
+                left_shooter_tps  = (left_shooter_ticks  - left_shooter_prev_ticks)  / dt;
+                right_shooter_tps = (right_shooter_ticks - right_shooter_prev_ticks) / dt;
+            } else {
+                left_shooter_tps  = 0;
+                right_shooter_tps = 0;
+            }
 
             vel_x = pinpoint.getVelX(DistanceUnit.MM);
             vel_y = pinpoint.getVelY(DistanceUnit.MM);
             robot_pose = pinpoint.getPosition();
 
-            d_left_current = left_current - prev_left_current;
-
             prev_time = time;
             left_shooter_prev_ticks  = left_shooter_ticks;
             right_shooter_prev_ticks = right_shooter_ticks;
-            prev_left_current = left_current;
         }
     }
 
@@ -177,6 +184,10 @@ public class TeleopMain2 extends OpMode {
 
     @Override
     public void init() {
+        for (LynxModule hub : hardwareMap.getAll(LynxModule.class)) {
+            hub.setBulkCachingMode(LynxModule.BulkCachingMode.AUTO);
+        }
+
         frontLeftDrive = hardwareMap.get(DcMotor.class, "front_left_drive");        // control motor 0
         frontRightDrive = hardwareMap.get(DcMotor.class, "front_right_drive");      // expansion motor 0
         backLeftDrive = hardwareMap.get(DcMotor.class, "back_left_drive");          // control motor 1
@@ -185,26 +196,31 @@ public class TeleopMain2 extends OpMode {
         leftShooter = hardwareMap.get(DcMotorEx.class, "left_shooter");             // control motor 2
         rightShooter = hardwareMap.get(DcMotorEx.class, "right_shooter");           // expansion motor 2
         intake = hardwareMap.get(DcMotor.class, "intake");                          // control motor 3
-        indexer = hardwareMap.get(DcMotorEx.class, "indexer");                      // expansion motor 3
+        indexer = hardwareMap.tryGet(DcMotorEx.class, "indexer");                   // expansion motor 3 (optional)
 
         pinpoint = hardwareMap.get(GoBildaPinpointDriver.class, "pinpoint");        // control I2C 1
 
         turretServo = hardwareMap.get(Servo.class, "shooter_servo");                // control servo 0
-        intakeServo = hardwareMap.get(Servo.class, "intake_servo");                 // control servo 1
+        intakeServo = hardwareMap.tryGet(Servo.class, "intake_servo");              // control servo 1 (optional)
 
         frontLeftDrive.setDirection(DcMotorSimple.Direction.REVERSE);
         backLeftDrive.setDirection(DcMotorSimple.Direction.REVERSE);
         leftShooter.setDirection(DcMotorSimple.Direction.REVERSE);
-        indexer.setDirection(DcMotorSimple.Direction.REVERSE);
+        if (indexer != null) {
+            indexer.setDirection(DcMotorSimple.Direction.REVERSE);
+            indexer.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        }
 
         frontLeftDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         frontRightDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         backLeftDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        frontRightDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        backRightDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+
+        leftShooter.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
+        rightShooter.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
 
         leftShooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         rightShooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        indexer.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
 
 //        PIDFCoefficients pidf_left  = leftShooter.getPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER);
 //        PIDFCoefficients pidf_right = rightShooter.getPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER);
@@ -248,69 +264,75 @@ public class TeleopMain2 extends OpMode {
             auto_drive.run();
             intake_shooter.apply_motor_control();
         } else {
-
-        auto_drive.run_with_condition(gamepad.a, SCORE_TARGET_RED0);
-        auto_drive.run_with_condition(gamepad.b, SCORE_TARGET_RED1);
-        auto_drive.run_with_condition(gamepad.x, SCORE_TARGET_BLUE0);
-        auto_drive.run_with_condition(gamepad.y, SCORE_TARGET_BLUE1);
-
-//        auto_drive.run_with_condition(gamepad.right_bumper, DRIVE_TARGET_ORIGIN);
-
-        intake_run_with_condition(gamepad.left_bumper);
-
-        //        pos          velocity(tps)
-        //         01              1000
-        //
-
-        shooter_run_with_condition(gamepad.dpad_up,     1150);
-        shooter_run_with_condition(gamepad.dpad_down,   1100);
-        shooter_run_with_condition(gamepad.dpad_left,   1200);
-        shooter_run_with_condition(gamepad.dpad_right,  1250);
-//        shooter_run_with_condition(gamepad.a,           950);
-        shooter_run_with_condition(gamepad.right_bumper,           1000);
-//        shooter_run_with_condition(gamepad.x,           900);
-//        shooter_run_with_condition(gamepad.y,           850);
-
-        intake_shooter.apply_motor_control();
-
-        if (auto_drive.current_target == null) {
-            double x; // = -gamepad.left_stick_y;
-            double y; // =  gamepad.left_stick_x;
-            double z =  gamepad.right_stick_x;
-
-            // aliance based control
-            if (aliance == Aliance.RED) {
-                x = -gamepad.left_stick_x;
-                y = -gamepad.left_stick_y;
-            } else {
-                x = gamepad.left_stick_x;
-                y = gamepad.left_stick_y;
+            if (gamepad.leftTriggerWasReleased()) {
+                auto_drive.stop();
+                intake_shooter.stop_all();
             }
 
-            if (gamepad.left_trigger > 0.5) {
-                Pose2D aim_target = state.robot_pose.getX(DistanceUnit.MM) > 0 ? HIVE_RED0_POSE : HIVE_RED1_POSE;
-                drive_field_relative_aiming_at_target(x, y, aim_target.getX(DistanceUnit.MM), aim_target.getY(DistanceUnit.MM), state.robot_pose);
-            } else if (gamepad.right_trigger > 0.5) {
-                Pose2D aim_target = state.robot_pose.getX(DistanceUnit.MM) > 0 ? HIVE_BLUE0_POSE : HIVE_BLUE1_POSE;
-                drive_field_relative_aiming_at_target(x, y, aim_target.getX(DistanceUnit.MM), aim_target.getY(DistanceUnit.MM), state.robot_pose);
-            } else {
-                driveFieldRelative(x, y, z*z*z, state.robot_pose.getHeading(AngleUnit.RADIANS));
+            auto_drive.run_with_condition(gamepad.a, SCORE_TARGET_RED0);
+            auto_drive.run_with_condition(gamepad.b, SCORE_TARGET_RED1);
+            auto_drive.run_with_condition(gamepad.x, SCORE_TARGET_BLUE0);
+            auto_drive.run_with_condition(gamepad.y, SCORE_TARGET_BLUE1);
+
+//            auto_drive.run_with_condition(gamepad.right_bumper, DRIVE_TARGET_ORIGIN);
+
+            intake_run_with_condition(gamepad.left_bumper);
+
+            double target_shooter_tps = 0;
+            if (gamepad.dpad_up) {
+                target_shooter_tps = 1150;
+            } else if (gamepad.dpad_down) {
+                target_shooter_tps = 1100;
+            } else if (gamepad.dpad_left) {
+                target_shooter_tps = 1200;
+            } else if (gamepad.dpad_right) {
+                target_shooter_tps = 1250;
+            } else if (gamepad.right_bumper) {
+                target_shooter_tps = 935;
+            }
+            intake_shooter.shooter_set_velocity(target_shooter_tps);
+
+            intake_shooter.apply_motor_control();
+
+            if (auto_drive.current_target == null) {
+                double x;
+                double y;
+                double z = gamepad.right_stick_x;
+
+                // alliance based control
+                if (aliance == Aliance.RED) {
+                    x = -gamepad.left_stick_x;
+                    y = -gamepad.left_stick_y;
+                } else {
+                    x = gamepad.left_stick_x;
+                    y = gamepad.left_stick_y;
+                }
+
+                if (gamepad.right_trigger > 0.5) {
+                    Pose2D aim_target;
+                    if (aliance == Aliance.RED) {
+                        aim_target = state.robot_pose.getX(DistanceUnit.MM) > 0 ? HIVE_RED0_POSE : HIVE_RED1_POSE;
+                    } else {
+                        aim_target = state.robot_pose.getX(DistanceUnit.MM) > 0 ? HIVE_BLUE0_POSE : HIVE_BLUE1_POSE;
+                    }
+                    drive_field_relative_aiming_at_target(x, y, aim_target.getX(DistanceUnit.MM), aim_target.getY(DistanceUnit.MM), state.robot_pose);
+                } else {
+                    driveFieldRelative(x, y, z * z * z, state.robot_pose.getHeading(AngleUnit.RADIANS));
+                }
             }
         }
 
-        }
-
-        telemetry.addData("needs ramping", intake_shooter.shooter_needs_ramping);
+        telemetry.addData("shooter state", intake_shooter.shooter_state);
+        telemetry.addData("shot count", intake_shooter.shot_count);
     }
 
     void loop_update_state_variables() {
         state.update();
         telemetry.addData("t", time);
         telemetry.addData("left shooter TPS", state.left_shooter_tps);
-        telemetry.addData("left velocity TPS", leftShooter.getVelocity());
+        telemetry.addData("left velocity TPS", state.left_shooter_vel_tps);
         telemetry.addData("right shooter TPS", state.right_shooter_tps);
-        telemetry.addData("right velocity TPS", rightShooter.getVelocity());
-        telemetry.addData("d left current", state.d_left_current);
+        telemetry.addData("right velocity TPS", state.right_shooter_vel_tps);
         telemetry.addData("robot pose", state.robot_pose);
     }
 
@@ -343,7 +365,7 @@ public class TeleopMain2 extends OpMode {
             if (start) at_velocity = false;
             intake_shooter.shooter_set_velocity(velocity_tps);
             if (!at_velocity) {
-                if (intake_shooter.shooter_at_target_velocity()) {
+                if (intake_shooter.is_in_shoot_state()) {
                     at_velocity = true;
                     timer.reset();
                 }
@@ -531,8 +553,18 @@ public class TeleopMain2 extends OpMode {
             }
         }
 
+        void stop() {
+            current_path = null;
+            current_target = null;
+            drive(0, 0, 0);
+        }
+
         void run() {
             DriveTarget target = get_next_target();
+            if (target == null) {
+                drive(0, 0, 0);
+                return;
+            }
             if (target.aim_at != null) {
                 drive_to_pose_while_aiming_at_target(target.pose, target.aim_at);
             } else {
@@ -591,11 +623,18 @@ public class TeleopMain2 extends OpMode {
         }
     }
 
+    enum ShooterState {
+        IDLE,        // 未发射（待机或吸球）
+        PRE_CLEAR,   // 启动前短暂反转 intake 退球防卡飞轮
+        ACCELERATE,  // 飞轮加速/回速阶段，停止供弹
+        SHOOT        // 双飞轮达速，开启供弹；掉速低于下限则退回 ACCELERATE
+    }
+
     class IntakeShooter {
         boolean intake_requested = false;
-        double shooter_power = -1;
-        double shooter_velocity_tps = -1;
-        boolean shooter_needs_ramping = false;
+        double shooter_velocity_tps = 0;
+        ShooterState shooter_state = ShooterState.IDLE;
+        int shot_count = 0;
         final ElapsedTime shooter_start_timer = new ElapsedTime();
 
         void intake_request_start() {
@@ -607,75 +646,98 @@ public class TeleopMain2 extends OpMode {
         }
 
         boolean shooter_is_running() {
-            return shooter_power > 0 || shooter_velocity_tps > 0;
+            return shooter_velocity_tps > 0;
+        }
+
+        boolean is_in_shoot_state() {
+            return shooter_state == ShooterState.SHOOT;
+        }
+
+        void stop_all() {
+            intake_requested = false;
+            shooter_set_velocity(0);
+            apply_motor_control();
         }
 
         void shooter_set_velocity(double velocity_tps) {
-            if (!shooter_is_running()) {
+            if (velocity_tps <= 0) {
+                shooter_velocity_tps = 0;
+                shooter_state = ShooterState.IDLE;
+                return;
+            }
+
+            if (shooter_state == ShooterState.IDLE) {
                 shooter_start_timer.reset();
-                shooter_needs_ramping = false;
+                double min_vel = Math.min(state.left_shooter_vel_tps, state.right_shooter_vel_tps);
+                // 飞轮静止或反转时先短暂退球防卡；已在正向旋转时直接进入 ACCELERATE
+                shooter_state = (min_vel < 200) ? ShooterState.PRE_CLEAR : ShooterState.ACCELERATE;
             }
             shooter_velocity_tps = velocity_tps;
         }
 
-        void shooter_set_power(double power) {
-            if (shooter_power <= 0) {
-                shooter_start_timer.reset();
-                shooter_needs_ramping = false;
-            }
-            shooter_power = power;
-        }
-
-        boolean shooter_at_target_velocity() {
-            double avg = 0.5 * (leftShooter.getVelocity() + rightShooter.getVelocity());
-            double shooter_at_target_min_velocity = shooter_velocity_tps - 5;
-            return avg > shooter_at_target_min_velocity && avg < shooter_at_target_min_velocity + SHOOTER_AT_VELOCITY_TOLERANCE_TPS;
-        }
-
         void apply_motor_control() {
             if (shooter_is_running()) {
-                double run_time = shooter_start_timer.seconds();
-
-                if (run_time < 0.1) {
-                    intake.setPower(-1);    // 理球
-                } else if (!shooter_at_target_velocity()) {
-                    intake.setPower(0);     // 停
-                } else {
-                    intake.setPower(1);     // 供球
-                }
-
-                if (USE_INDEXER) {
-                    // calculate indexer velocity based on shooter
-                    // index_velocity_tps * (1.0 / 2.0) * 80.0 = shooter_velocity_tps * (24.0 / 28.0) * 88.0
-//                double index_velocity_tps = shooter_velocity_tps * (24.0 / 28.0) * 88.0 / ((1.0 / 2.0) * 85.0);
-
-                    double index_velocity_tps = 1400;  // run indexer the same speed as intake
-                    if (run_time < 0.1) {
-                        indexer.setVelocity(-2800);
-                    } else {
-                        indexer.setVelocity(index_velocity_tps);
-                    }
-                }
-
                 leftShooter.setVelocity(shooter_velocity_tps);
                 rightShooter.setVelocity(shooter_velocity_tps);
 
-                /*
-                // power base control
-                if (run_time > SHOOTER_MOTOR_RAMP_UP_TIME && state.d_left_current > SHOOTER_MOTOR_NEEDS_RAMPING_CURRENT_THRESHOLD) {
-                    shooter_needs_ramping = true;
+                double left_vel = state.left_shooter_vel_tps;
+                double right_vel = state.right_shooter_vel_tps;
+                double enter_shoot_vel = shooter_velocity_tps - SHOOTER_ENTER_SHOOT_TOLERANCE_TPS;
+                double exit_shoot_vel  = shooter_velocity_tps - SHOOTER_EXIT_SHOOT_DROP_TPS;
+
+                switch (shooter_state) {
+                    case IDLE:
+                        shooter_start_timer.reset();
+                        shooter_state = (Math.min(left_vel, right_vel) < 200)
+                                ? ShooterState.PRE_CLEAR
+                                : ShooterState.ACCELERATE;
+                        intake.setPower(shooter_state == ShooterState.PRE_CLEAR ? -1 : 0);
+                        break;
+
+                    case PRE_CLEAR:
+                        if (shooter_start_timer.seconds() >= SHOOTER_PRE_CLEAR_TIME_SECONDS) {
+                            shooter_state = ShooterState.ACCELERATE;
+                            intake.setPower(0);
+                        } else {
+                            intake.setPower(-1);    // 理球防卡
+                        }
+                        break;
+
+                    case ACCELERATE:
+                        // 左右飞轮转速都超过进入阈值 -> 进入 SHOOT 开始供弹
+                        if (left_vel >= enter_shoot_vel && right_vel >= enter_shoot_vel) {
+                            shooter_state = ShooterState.SHOOT;
+                            intake.setPower(1);     // 供弹
+                        } else {
+                            intake.setPower(0);     // 停供弹等飞轮回速
+                        }
+                        break;
+
+                    case SHOOT:
+                        // 任一飞轮掉速低于下限阈值 -> 退回 ACCELERATE 停供弹回速
+                        if (left_vel < exit_shoot_vel || right_vel < exit_shoot_vel) {
+                            shooter_state = ShooterState.ACCELERATE;
+                            shot_count++;
+                            intake.setPower(0);
+                        } else {
+                            intake.setPower(1);     // 持续供弹
+                        }
+                        break;
                 }
-                if (shooter_needs_ramping) {
-                    leftShooter.setPower(1);
-                    rightShooter.setPower(1);
-                } else {
-                    leftShooter.setPower(shooter_power);
-                    rightShooter.setPower(shooter_power);
+
+                if (USE_INDEXER && indexer != null) {
+                    if (shooter_state == ShooterState.PRE_CLEAR) {
+                        indexer.setVelocity(-2800);
+                    } else if (shooter_state == ShooterState.SHOOT) {
+                        indexer.setVelocity(1400);
+                    } else {
+                        indexer.setVelocity(0);
+                    }
                 }
-                 */
             } else if (intake_requested) {
+                shooter_state = ShooterState.IDLE;
                 intake.setPower(1);
-                if (USE_INDEXER) {
+                if (USE_INDEXER && indexer != null) {
                     leftShooter.setVelocity(0);
                     rightShooter.setVelocity(0);
                     indexer.setVelocity(-1400);   // max 2800 ~ 3000rpm
@@ -684,10 +746,13 @@ public class TeleopMain2 extends OpMode {
                     rightShooter.setVelocity(-500);
                 }
             } else {
+                shooter_state = ShooterState.IDLE;
                 intake.setPower(0);
                 leftShooter.setPower(0);
                 rightShooter.setPower(0);
-                indexer.setVelocity(0);
+                if (USE_INDEXER && indexer != null) {
+                    indexer.setVelocity(0);
+                }
             }
         }
     }
@@ -717,7 +782,7 @@ public class TeleopMain2 extends OpMode {
     boolean aimed_at(Pose2D target_pose, Pose2D current_pose, double aimed_at_target_threshold_degrees) {
         double target_heading_degrees = AngleUnit.DEGREES.fromRadians(
                 get_field_relative_heading_from_pose_radians(current_pose, target_pose.getX(DistanceUnit.MM), target_pose.getY(DistanceUnit.MM)));
-        return Math.abs(AngleUnit.normalizeRadians(target_heading_degrees - current_pose.getHeading(AngleUnit.DEGREES))) < aimed_at_target_threshold_degrees;
+        return Math.abs(AngleUnit.normalizeDegrees(target_heading_degrees - current_pose.getHeading(AngleUnit.DEGREES))) < aimed_at_target_threshold_degrees;
     }
 
     boolean at_target(DriveTarget target, Pose2D current_pose) {
