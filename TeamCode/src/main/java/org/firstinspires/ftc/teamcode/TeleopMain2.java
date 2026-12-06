@@ -22,6 +22,13 @@ import java.util.List;
 @TeleOp(name = "Teleop 1129 Test", group = "Robot")
 public class TeleopMain2 extends OpMode {
 
+    enum Aliance {
+        RED,
+        BLUE,
+    }
+
+    static final Aliance aliance = Aliance.BLUE;
+
     // Hardware
     DcMotor frontLeftDrive;
     DcMotor frontRightDrive;
@@ -44,62 +51,117 @@ public class TeleopMain2 extends OpMode {
     static final double TURRET_MIN_HEADING_DEGREES = 0;
     static final double TURRET_MAX_HEADING_DEGREES = 240;
 
+    static final boolean USE_INDEXER = false;
+
     static final double SHOOTER_MOTOR_RAMP_UP_TIME = 4;
     static final double SHOOTER_MOTOR_NEEDS_RAMPING_CURRENT_THRESHOLD = 0.15;
 //    static final double SHOOTER_MOTOR_MAX_VELOCITY_TPS = 2400;   // 6000 (rpm) / 60 (sec) * 28 (ppr) * (24 / 28) (gear ratio)
     static final double SHOOTER_MOTOR_MAX_VELOCITY_TPS = 1600;   // based on encoder reading
-    final PIDFCoefficients SHOOTER_PIDF = new PIDFCoefficients(20, 3, 1, 0);  // default values are 10, 3, 0, 0
+    static final double SHOOTER_AT_VELOCITY_TOLERANCE_TPS = 30;
+    final PIDFCoefficients SHOOTER_PIDF = new PIDFCoefficients(15, 2, 3, 0);  // default values are 10, 3, 0, 0
 
     static final double TARGET_AIM_HEADING_TOLERANCE_DEGREES = 1;
 
     static final double DRIVE_TO_POSE_DRIVE_KP = 1.0 / 300.0;
     static final double DRIVE_TO_POSE_DRIVE_KD = 0.0007;
-    static final double DRIVE_TO_POSE_TURN_KP  = 1.0 / 3.0;
+    static final double DRIVE_TO_POSE_TURN_KP  = 1.0 / 2.0;
 
     static final double AUTO_DRIVE_PATH_INTERMEDIATE_POSITION_THRESHOLD_MM = 200;
 
-    final Pose2D START_POSE_RED0 = new Pose2D(DistanceUnit.MM, 1600, 1600, AngleUnit.DEGREES, 180);
-    final Pose2D START_POSE_RED1 = new Pose2D(DistanceUnit.MM, -1600, 1600, AngleUnit.DEGREES, 0);
+    final Pose2D START_POSE_RED0  = new Pose2D(DistanceUnit.MM,  1640,  1620, AngleUnit.DEGREES, 180);
+    final Pose2D START_POSE_RED1  = new Pose2D(DistanceUnit.MM, -1640,  1620, AngleUnit.DEGREES, 0);
+    final Pose2D START_POSE_BLUE0 = new Pose2D(DistanceUnit.MM,  1640, -1620, AngleUnit.DEGREES, 180);
+    final Pose2D START_POSE_BLUE1 = new Pose2D(DistanceUnit.MM, -1640, -1620, AngleUnit.DEGREES, 0);
+
+    final Pose2D GAME_START_POSE = START_POSE_BLUE1;
 
     final Pose2D HIVE_RED0_POSE  = get_zone_pose( 0.5,  0.5, 180);
     final Pose2D HIVE_RED1_POSE  = get_zone_pose(-0.5,  0.5, 0);
     final Pose2D HIVE_BLUE0_POSE = get_zone_pose( 0.5, -0.5, 180);
     final Pose2D HIVE_BLUE1_POSE = get_zone_pose(-0.5, -0.5, 0);
 
-    final DriveTarget SCORE_TARGET_RED0  = new DriveTarget(get_zone_pose( 2, 0.499, 180), 200, 2);
-    final DriveTarget SCORE_TARGET_RED1  = new DriveTarget(get_zone_pose(-2, 0.499,   0), 200, 2);
-    final DriveTarget SCORE_TARGET_BLUE0 = new DriveTarget(get_zone_pose( 2, -0.499, 180), 200, 2);
-    final DriveTarget SCORE_TARGET_BLUE1 = new DriveTarget(get_zone_pose(-2, -0.499,   0), 200, 2);
+    final DriveTarget DRIVE_TARGET_ORIGIN = new DriveTarget(new Pose2D(DistanceUnit.MM, 0, 0, AngleUnit.DEGREES, 0), 2, 2);
+    final DriveTarget SCORE_TARGET_RED0  = new DriveTarget(get_zone_pose( 2.5, 0.499, 180), HIVE_RED0_POSE,  200, 1);
+    final DriveTarget SCORE_TARGET_RED1  = new DriveTarget(get_zone_pose(-2.5, 0.499,   0), HIVE_RED1_POSE, 200, 1);
+    final DriveTarget SCORE_TARGET_BLUE0 = new DriveTarget(get_zone_pose( 2.5, -0.499, 180), HIVE_BLUE0_POSE, 200, 1);
+    final DriveTarget SCORE_TARGET_BLUE1 = new DriveTarget(get_zone_pose(-2.5, -0.499,   0), HIVE_BLUE1_POSE, 200, 1);
+
+    final DriveTarget GARDEN_RED  = new DriveTarget(new Pose2D(DistanceUnit.MM, -1560,  1620, AngleUnit.DEGREES, 180), 150, 30);
+    final DriveTarget GARDEN_BLUE = new DriveTarget(new Pose2D(DistanceUnit.MM,  1560, -1620, AngleUnit.DEGREES, 0), 150, 30);
+
+    final DriveTarget LOADING_ZONE_RED  = new DriveTarget(get_zone_pose( 1.5,  2.5, 0), 50);
+    final DriveTarget LOADING_ZONE_BLUE = new DriveTarget(get_zone_pose(-1.5, -2.5, 180), 50);
+
+    final Task AUTO_BLUE1 = new SequentialTasks(
+        new AutoDriveToTarget(SCORE_TARGET_BLUE0),
+        new RunShooterVelocitySeconds(1000, 4),
+        new AutoDriveToTarget(GARDEN_BLUE),
+        new RunIntakeSeconds(6),
+        new AutoDriveToTarget(SCORE_TARGET_BLUE1),
+        new RunShooterVelocitySeconds(1000, 6),
+        new AutoDriveToTarget(LOADING_ZONE_BLUE)
+    );
+
+    // Robot dimension
+    //
+    //     -------------------------------------
+    //     |                 ^                 |
+    //     |                 |                 |
+    //     | |-|             |            |-|  |
+    //     | | |            262           | |  |
+    //     | |_|             |            |-|  |
+    //     |                 v                 |
+    //     |                 . <---  207  ---> |
+    //     |                 ^                 |
+    //     | |-|             |            |-|  |
+    //     | | |           185.45         | |  |
+    //     | |-|             |            |-|  |
+    //     |                 v                 |
+    //     -------------------------------------
+    //
 
     // State variables
-    static class State {
+    class State {
         double dt = 0;
         double left_shooter_tps = 0;
         double right_shooter_tps = 0;
         double d_left_current = 0;
+        double vel_x = 0;
+        double vel_y = 0;
+        Pose2D robot_pose;
 
         double prev_time = 0;
         int left_shooter_prev_ticks = 0;
         int right_shooter_prev_ticks = 0;
         double prev_left_current = 0;
 
-        void update(double current_time, int left_shooter_ticks, int right_shooter_ticks, double left_current) {
-            dt = prev_time != 0 ? current_time - prev_time : 0;
+        void update() {
+            pinpoint.update();
+
+            dt = prev_time != 0 ? time - prev_time : 0;
+
+            int left_shooter_ticks  = leftShooter.getCurrentPosition();
+            int right_shooter_ticks = rightShooter.getCurrentPosition();
+            double left_current = leftShooter.getCurrent(CurrentUnit.AMPS);
             left_shooter_tps  = (left_shooter_ticks  - left_shooter_prev_ticks)  / dt;
             right_shooter_tps = (right_shooter_ticks - right_shooter_prev_ticks) / dt;
 
+            vel_x = pinpoint.getVelX(DistanceUnit.MM);
+            vel_y = pinpoint.getVelY(DistanceUnit.MM);
+            robot_pose = pinpoint.getPosition();
+
             d_left_current = left_current - prev_left_current;
 
-            prev_time = current_time;
+            prev_time = time;
             left_shooter_prev_ticks  = left_shooter_ticks;
             right_shooter_prev_ticks = right_shooter_ticks;
             prev_left_current = left_current;
         }
     }
 
+    boolean pinpoint_position_is_set = false;
     final State state = new State();
-    final DriveToPose drive_to_pose = new DriveToPose();
-    List<DriveTarget> current_path = null;
+    final AutoDrive auto_drive = new AutoDrive();
     final IntakeShooter intake_shooter = new IntakeShooter();
 
     @Override
@@ -146,14 +208,17 @@ public class TeleopMain2 extends OpMode {
         pinpoint.setEncoderResolution(GoBildaPinpointDriver.GoBildaOdometryPods.goBILDA_4_BAR_POD);
         pinpoint.setEncoderDirections(GoBildaPinpointDriver.EncoderDirection.FORWARD, GoBildaPinpointDriver.EncoderDirection.FORWARD);
         pinpoint.resetPosAndIMU();
-
-        // set robot position
-        pinpoint.setPosition(new Pose2D(DistanceUnit.INCH, 0, 0, AngleUnit.DEGREES, 0));
     }
 
     @Override
     public void init_loop() {
-//        loop_update_state_variables();
+        loop_update_state_variables();
+        GoBildaPinpointDriver.DeviceStatus status = pinpoint.getDeviceStatus();
+        if (!pinpoint_position_is_set && status == GoBildaPinpointDriver.DeviceStatus.READY) {
+            // set robot position
+            pinpoint.setPosition(GAME_START_POSE);
+            pinpoint_position_is_set = true;
+        }
     }
 
     @Override
@@ -165,61 +230,145 @@ public class TeleopMain2 extends OpMode {
         Gamepad gamepad = gamepad1;
         loop_update_state_variables();
 
-        auto_drive_run_with_condition(gamepad.a, SCORE_TARGET_RED0, drive_to_pose);
-        auto_drive_run_with_condition(gamepad.b, SCORE_TARGET_RED1, drive_to_pose);
-        auto_drive_run_with_condition(gamepad.x, SCORE_TARGET_BLUE0, drive_to_pose);
-        auto_drive_run_with_condition(gamepad.y, SCORE_TARGET_BLUE1, drive_to_pose);
+        if (gamepad.leftTriggerWasPressed()) {
+            AUTO_BLUE1.run(true);
+        } else if (gamepad.left_trigger > 0.5) {
+            AUTO_BLUE1.run(false);
+            auto_drive.run();
+            intake_shooter.apply_motor_control();
+        } else {
+
+        auto_drive.run_with_condition(gamepad.a, SCORE_TARGET_RED0);
+        auto_drive.run_with_condition(gamepad.b, SCORE_TARGET_RED1);
+        auto_drive.run_with_condition(gamepad.x, SCORE_TARGET_BLUE0);
+        auto_drive.run_with_condition(gamepad.y, SCORE_TARGET_BLUE1);
+
+//        auto_drive.run_with_condition(gamepad.right_bumper, DRIVE_TARGET_ORIGIN);
 
         intake_run_with_condition(gamepad.left_bumper);
 
-        shooter_run_with_condition(gamepad.dpad_up,     SHOOTER_MOTOR_MAX_VELOCITY_TPS * 1.00);
-        shooter_run_with_condition(gamepad.dpad_down,   SHOOTER_MOTOR_MAX_VELOCITY_TPS * 0.90);
-        shooter_run_with_condition(gamepad.dpad_left,   SHOOTER_MOTOR_MAX_VELOCITY_TPS * 0.85);
-        shooter_run_with_condition(gamepad.dpad_right,  SHOOTER_MOTOR_MAX_VELOCITY_TPS * 0.80);
+        //        pos          velocity(tps)
+        //         01              1000
+        //
+
+        shooter_run_with_condition(gamepad.dpad_up,     1150);
+        shooter_run_with_condition(gamepad.dpad_down,   1100);
+        shooter_run_with_condition(gamepad.dpad_left,   1200);
+        shooter_run_with_condition(gamepad.dpad_right,  1250);
+//        shooter_run_with_condition(gamepad.a,           950);
+        shooter_run_with_condition(gamepad.right_bumper,           1000);
+//        shooter_run_with_condition(gamepad.x,           900);
+//        shooter_run_with_condition(gamepad.y,           850);
 
         intake_shooter.apply_motor_control();
 
-        if (current_path == null) {
-            double x = -gamepad.left_stick_y;
-            double y =  gamepad.left_stick_x;
+        if (auto_drive.current_target == null) {
+            double x; // = -gamepad.left_stick_y;
+            double y; // =  gamepad.left_stick_x;
             double z =  gamepad.right_stick_x;
-            driveFieldRelative(x, y, z*z*z, drive_to_pose.current_pose.getHeading(AngleUnit.RADIANS));
+
+            // aliance based control
+            if (aliance == Aliance.RED) {
+                x = -gamepad.left_stick_x;
+                y = -gamepad.left_stick_y;
+            } else {
+                x = gamepad.left_stick_x;
+                y = gamepad.left_stick_y;
+            }
+
+            if (gamepad.left_trigger > 0.5) {
+                Pose2D aim_target = state.robot_pose.getX(DistanceUnit.MM) > 0 ? HIVE_RED0_POSE : HIVE_RED1_POSE;
+                drive_field_relative_aiming_at_target(x, y, aim_target.getX(DistanceUnit.MM), aim_target.getY(DistanceUnit.MM), state.robot_pose);
+            } else if (gamepad.right_trigger > 0.5) {
+                Pose2D aim_target = state.robot_pose.getX(DistanceUnit.MM) > 0 ? HIVE_BLUE0_POSE : HIVE_BLUE1_POSE;
+                drive_field_relative_aiming_at_target(x, y, aim_target.getX(DistanceUnit.MM), aim_target.getY(DistanceUnit.MM), state.robot_pose);
+            } else {
+                driveFieldRelative(x, y, z*z*z, state.robot_pose.getHeading(AngleUnit.RADIANS));
+            }
+        }
+
         }
 
         telemetry.addData("needs ramping", intake_shooter.shooter_needs_ramping);
     }
 
     void loop_update_state_variables() {
-        pinpoint.update();
-
-        int left_shooter_ticks  = leftShooter.getCurrentPosition();
-        int right_shooter_ticks = rightShooter.getCurrentPosition();
-        double left_current = leftShooter.getCurrent(CurrentUnit.AMPS);
-        state.update(time, left_shooter_ticks, right_shooter_ticks, left_current);
-
-        double vel_x = pinpoint.getVelX(DistanceUnit.MM);
-        double vel_y = pinpoint.getVelY(DistanceUnit.MM);
-        Pose2D robot_pose = pinpoint.getPosition();
-        drive_to_pose.update(robot_pose, vel_x, vel_y);
-
+        state.update();
         telemetry.addData("t", time);
-        telemetry.addData("left shooter ticks", left_shooter_ticks);
         telemetry.addData("left shooter TPS", state.left_shooter_tps);
         telemetry.addData("left velocity TPS", leftShooter.getVelocity());
-        telemetry.addData("right shooter ticks", right_shooter_ticks);
         telemetry.addData("right shooter TPS", state.right_shooter_tps);
         telemetry.addData("right velocity TPS", rightShooter.getVelocity());
-        telemetry.addData("robot", robot_pose);
         telemetry.addData("d left current", state.d_left_current);
+        telemetry.addData("robot pose", state.robot_pose);
     }
 
-    /*
+    class AutoDriveToTarget implements Task {
+        final DriveTarget target;
+
+        AutoDriveToTarget(DriveTarget target) {
+            this.target = target;
+        }
+
+        public boolean run(boolean start) {
+            if (start) auto_drive.set_target(target);
+            return at_target(target, state.robot_pose);
+        }
+    }
+
+    class RunShooterVelocitySeconds implements Task {
+        final double velocity_tps;
+        final double seconds;
+
+        final ElapsedTime timer = new ElapsedTime();
+        boolean at_velocity = false;
+
+        RunShooterVelocitySeconds(double velocity_tps, double seconds) {
+            this.velocity_tps = velocity_tps;
+            this.seconds = seconds;
+        }
+
+        public boolean run(boolean start) {
+            if (start) at_velocity = false;
+            intake_shooter.shooter_set_velocity(velocity_tps);
+            if (!at_velocity) {
+                if (intake_shooter.shooter_at_target_velocity()) {
+                    at_velocity = true;
+                    timer.reset();
+                }
+            } else if (timer.seconds() > seconds) {
+                intake_shooter.shooter_set_velocity(0);
+                return true;
+            }
+            return false;
+        }
+    }
+
+    class RunIntakeSeconds implements Task {
+        final double seconds;
+        final ElapsedTime timer = new ElapsedTime();
+
+        RunIntakeSeconds(double seconds) {
+            this.seconds = seconds;
+        }
+
+        public boolean run(boolean start) {
+            if (start) timer.reset();
+            intake_shooter.intake_request_start();
+            if (timer.seconds() > seconds) {
+                intake_shooter.intake_request_stop();
+                return true;
+            }
+            return false;
+        }
+    }
+
     @FunctionalInterface
     public interface Task {
         boolean run(boolean start);
     }
 
-    static class SequentialTasks implements Task {
+    class SequentialTasks implements Task {
         Task[] tasks;
         int index = 0;
         boolean finished = false;
@@ -229,6 +378,7 @@ public class TeleopMain2 extends OpMode {
         }
 
         public boolean run(boolean start) {
+            telemetry.addData("task idx", index);
             if (start) {
                 finished = false;
                 index = 0;
@@ -259,7 +409,6 @@ public class TeleopMain2 extends OpMode {
             return null;
         }
     }
-     */
 
     double distance_mm(Pose2D p0, Pose2D p1) {
         double x0 = p0.getX(DistanceUnit.MM);
@@ -286,19 +435,17 @@ public class TeleopMain2 extends OpMode {
     }
 
     void shoot_at_target(Pose2D target_pose, Pose2D robot_pose) {
-        Pose2D turret_pose = turret_get_pose(robot_pose, get_turret_heading_radians());
+        Pose2D turret_pose = turret_get_pose(get_turret_heading_radians());
         double turret_field_heading_degrees = turret_pose.getHeading(AngleUnit.DEGREES);
+        double target_field_heading_degrees = AngleUnit.DEGREES.fromRadians(
+                get_field_relative_heading_from_pose_radians(turret_pose, target_pose.getX(DistanceUnit.MM), target_pose.getY(DistanceUnit.MM)));
 
-        double dx = target_pose.getX(DistanceUnit.MM) - turret_pose.getX(DistanceUnit.MM);
-        double dy = target_pose.getY(DistanceUnit.MM) - turret_pose.getY(DistanceUnit.MM);
-        double target_field_heading_degrees = AngleUnit.DEGREES.fromRadians(Math.atan2(dy, dx));
-
+        double d_heading = AngleUnit.normalizeDegrees(target_field_heading_degrees - turret_field_heading_degrees);
         // shoot if we are within tolerance
-        double d_heading =  AngleUnit.normalizeDegrees(turret_field_heading_degrees - target_field_heading_degrees);
         if (Math.abs(d_heading) < TARGET_AIM_HEADING_TOLERANCE_DEGREES) {
             double target_distance = distance_mm(target_pose, turret_pose);
-            double power = get_shooter_power_from_target_distance(target_distance);
-            intake_shooter.shooter_set_power(power);
+            double velocity = get_shooter_velocity_from_target_distance(target_distance);
+            intake_shooter.shooter_set_velocity(velocity);
         }
 
         // keep aiming at target
@@ -313,7 +460,7 @@ public class TeleopMain2 extends OpMode {
         }
     }
 
-    double get_shooter_power_from_target_distance(double distance_mm) {
+    double get_shooter_velocity_from_target_distance(double distance_mm) {
         // TODO: not implemented
         return 0;
     }
@@ -323,73 +470,100 @@ public class TeleopMain2 extends OpMode {
         return 0;
     }
 
-    Pose2D turret_get_pose(Pose2D robot_pose, double turret_heading_radians) {
-        double robot_heading = robot_pose.getHeading(AngleUnit.RADIANS);
-        double x = robot_pose.getX(DistanceUnit.MM) + Math.cos(robot_heading) * TURRET_OFFSET_X_MM;
-        double y = robot_pose.getY(DistanceUnit.MM) + Math.sin(robot_heading) * TURRET_OFFSET_Y_MM;
+    Pose2D turret_get_pose(double turret_heading_radians) {
+        double robot_heading = state.robot_pose.getHeading(AngleUnit.RADIANS);
+        double cos = Math.cos(robot_heading);
+        double sin = Math.sin(robot_heading);
+        double x = state.robot_pose.getX(DistanceUnit.MM) + TURRET_OFFSET_X_MM * cos - TURRET_OFFSET_Y_MM * sin;
+        double y = state.robot_pose.getY(DistanceUnit.MM) + TURRET_OFFSET_X_MM * sin + TURRET_OFFSET_Y_MM * cos;
         return new Pose2D(DistanceUnit.MM, x, y, AngleUnit.RADIANS, robot_heading + turret_heading_radians);
     }
 
-    DriveTarget auto_drive_get_current_target() {
-        if (current_path != null && !current_path.isEmpty()) {
-            return current_path.get(current_path.size() - 1);
+    void drive_field_relative_aiming_at_target(double forward, double right, double target_x_mm, double target_y_mm, Pose2D robot_pose) {
+        double target_heading = get_field_relative_heading_from_pose_radians(robot_pose, target_x_mm, target_y_mm);
+        double robot_heading_radians = robot_pose.getHeading(AngleUnit.RADIANS);
+        double dz = AngleUnit.normalizeRadians(target_heading - robot_heading_radians);
+        driveFieldRelative(forward, right, -dz * DRIVE_TO_POSE_TURN_KP, robot_heading_radians);
+    }
+
+    class AutoDrive {
+        List<DriveTarget> current_path = null;
+        DriveTarget current_target = null;
+
+        void set_target(DriveTarget target) {
+            current_path = get_path_to_target(state.robot_pose, target);
+            this.current_target = target;
         }
-        return null;
-    }
 
-    void auto_drive_set_target(DriveTarget target) {
-        current_path = auto_drive_get_path_to_target(drive_to_pose.current_pose, target);
-    }
-
-    void auto_drive_run_with_condition(boolean condition, DriveTarget target, DriveToPose driveToPose) {
-        DriveTarget current_target = auto_drive_get_current_target();
-        if (condition) {
-            if (!at_target(target, driveToPose.current_pose)) {
+        void run_with_condition(boolean condition, DriveTarget target) {
+            if (condition) {
                 if (current_target != target) {
-                    auto_drive_set_target(target);
+                    set_target(target);
                 }
-                drive_along_path(current_path, driveToPose);
+                run();
+            } else if (current_target == target) {
+                this.current_target = null;
             }
-        } else if (current_target == target) {
-            current_path = null;
-        }
-    }
-
-    List<DriveTarget> auto_drive_get_path_to_target(Pose2D current_pose, DriveTarget target) {
-        // TODO: log message when target pose is not valid (e.g. near the hive or field wall)
-
-        Zone current_zone = get_field_zone(current_pose); // 读取当前所在位置的区域
-        Zone target_zone  = get_field_zone(target.pose);  // 读取目标所在位置的区域
-
-        List<DriveTarget> waypoints = new ArrayList<>();
-
-        if (!(current_zone.x == target_zone.x && current_zone.y == target_zone.y)) {
-            double target_heading_degrees = target.pose.getHeading(AngleUnit.DEGREES);
-
-            Pose2D current_zone_center = get_zone_pose(current_zone.x, current_zone.y, target_heading_degrees);
-            waypoints.add(new DriveTarget(current_zone_center, AUTO_DRIVE_PATH_INTERMEDIATE_POSITION_THRESHOLD_MM));
-
-            if (current_zone.y != target_zone.y) { // 当前和目标不在同一列
-                int new_x = target_zone.x;   // 移动到目标的同一行
-                if (current_zone.x == 0) {  // 如果当前在中间这一行（需要先上下移动绕过柱子）
-                    if (new_x == 0) new_x = -2;  // 如果目标在中间的行（不能直接动需要绕，我们直接向下绕过）
-                    // 使用新的位置移动
-                    Pose2D target_row = get_zone_pose(new_x, current_zone.y, target_heading_degrees);  // 新位置的行是目标的行（除了在中间时需要绕过），列是当前位置的列（上下运动）
-                    waypoints.add(new DriveTarget(target_row, AUTO_DRIVE_PATH_INTERMEDIATE_POSITION_THRESHOLD_MM));
-                }
-
-                // 移动到目标同一列
-                Pose2D target_col = get_zone_pose(new_x, target_zone.y, target_heading_degrees); // 新位置的行是当前的行，列是目标位置的列（左右横向移动）
-                waypoints.add(new DriveTarget(target_col, AUTO_DRIVE_PATH_INTERMEDIATE_POSITION_THRESHOLD_MM));
-            }
-
-            // 移动到目标格子中央
-            waypoints.add(new DriveTarget(get_zone_pose(target_zone.x, target_zone.y, target_heading_degrees), AUTO_DRIVE_PATH_INTERMEDIATE_POSITION_THRESHOLD_MM));
         }
 
-        waypoints.add(target); // add the final target
+        void run() {
+            DriveTarget target = get_next_target();
+            if (target.aim_at != null) {
+                drive_to_pose_while_aiming_at_target(target.pose, target.aim_at);
+            } else {
+                drive_to_pose(target.pose);
+            }
+        }
 
-        return waypoints;
+        DriveTarget get_next_target() {
+            if (current_path == null || current_path.isEmpty()) return current_target;
+            DriveTarget target = current_path.get(0);
+            if (at_target(target, state.robot_pose)) {
+                current_path.remove(0);
+                target = get_next_target();
+            }
+            return target;
+        }
+
+        List<DriveTarget> get_path_to_target(Pose2D current_pose, DriveTarget target) {
+            // TODO: log message when target pose is not valid (e.g. near the hive or field wall)
+
+            Zone current_zone = get_field_zone(current_pose); // 读取当前所在位置的区域
+            Zone target_zone  = get_field_zone(target.pose);  // 读取目标所在位置的区域
+
+            List<DriveTarget> waypoints = new ArrayList<>();
+
+            if (!(current_zone.x == target_zone.x && current_zone.y == target_zone.y)) {
+                double target_heading_degrees = target.pose.getHeading(AngleUnit.DEGREES);
+
+                Pose2D current_zone_center = get_zone_pose(current_zone.x, current_zone.y, target_heading_degrees);
+                waypoints.add(new DriveTarget(current_zone_center, AUTO_DRIVE_PATH_INTERMEDIATE_POSITION_THRESHOLD_MM));
+
+                if (current_zone.y != target_zone.y) { // 当前和目标不在同一列
+                    if (current_zone.x == 0) {  // 如果当前在中间这一行（需要先上下移动绕过柱子）
+                        int new_x = target_zone.x;
+                        if (new_x == 0) new_x = -2;  // 如果目标在中间的行（不能直接动需要绕，我们直接向下绕过）
+                        // 使用新的位置移动
+                        Pose2D target_row = get_zone_pose(new_x, current_zone.y, target_heading_degrees);  // 新位置的行是目标的行（除了在中间时需要绕过），列是当前位置的列（上下运动）
+                        waypoints.add(new DriveTarget(target_row, AUTO_DRIVE_PATH_INTERMEDIATE_POSITION_THRESHOLD_MM));
+                        // 移动到目标同一列
+                        Pose2D target_col = get_zone_pose(new_x, target_zone.y, target_heading_degrees); // 新位置的行是当前的行，列是目标位置的列（左右横向移动）
+                        waypoints.add(new DriveTarget(target_col, AUTO_DRIVE_PATH_INTERMEDIATE_POSITION_THRESHOLD_MM));
+                    } else {
+                        // 移动到目标同一列
+                        Pose2D target_col = get_zone_pose(current_zone.x, target_zone.y, target_heading_degrees); // 新位置的行是当前的行，列是目标位置的列（左右横向移动）
+                        waypoints.add(new DriveTarget(target_col, AUTO_DRIVE_PATH_INTERMEDIATE_POSITION_THRESHOLD_MM));
+                    }
+                }
+
+                // 移动到目标格子中央
+                waypoints.add(new DriveTarget(get_zone_pose(target_zone.x, target_zone.y, target_heading_degrees), AUTO_DRIVE_PATH_INTERMEDIATE_POSITION_THRESHOLD_MM));
+            }
+
+            waypoints.add(target); // add the final target
+
+            return waypoints;
+        }
     }
 
     class IntakeShooter {
@@ -427,25 +601,35 @@ public class TeleopMain2 extends OpMode {
             shooter_power = power;
         }
 
+        boolean shooter_at_target_velocity() {
+            double avg = 0.5 * (leftShooter.getVelocity() + rightShooter.getVelocity());
+            double shooter_at_target_min_velocity = shooter_velocity_tps - 5;
+            return avg > shooter_at_target_min_velocity && avg < shooter_at_target_min_velocity + SHOOTER_AT_VELOCITY_TOLERANCE_TPS;
+        }
+
         void apply_motor_control() {
             if (shooter_is_running()) {
-                // calculate indexer velocity based on shooter
-                // index_velocity_tps * (1.0 / 2.0) * 80.0 = shooter_velocity_tps * (24.0 / 28.0) * 88.0
-//                double index_velocity_tps = shooter_velocity_tps * (24.0 / 28.0) * 88.0 / ((1.0 / 2.0) * 85.0);
-
-                double index_velocity_tps = 1400;  // run indexer the same speed as intake
-
                 double run_time = shooter_start_timer.seconds();
 
                 if (run_time < 0.1) {
                     intake.setPower(-1);    // 理球
-                    indexer.setVelocity(-2800);
-                } else if (run_time < SHOOTER_MOTOR_RAMP_UP_TIME) {
+                } else if (!shooter_at_target_velocity()) {
                     intake.setPower(0);     // 停
-                    indexer.setVelocity(index_velocity_tps);
                 } else {
                     intake.setPower(1);     // 供球
-                    indexer.setVelocity(index_velocity_tps);
+                }
+
+                if (USE_INDEXER) {
+                    // calculate indexer velocity based on shooter
+                    // index_velocity_tps * (1.0 / 2.0) * 80.0 = shooter_velocity_tps * (24.0 / 28.0) * 88.0
+//                double index_velocity_tps = shooter_velocity_tps * (24.0 / 28.0) * 88.0 / ((1.0 / 2.0) * 85.0);
+
+                    double index_velocity_tps = 1400;  // run indexer the same speed as intake
+                    if (run_time < 0.1) {
+                        indexer.setVelocity(-2800);
+                    } else {
+                        indexer.setVelocity(index_velocity_tps);
+                    }
                 }
 
                 leftShooter.setVelocity(shooter_velocity_tps);
@@ -466,9 +650,14 @@ public class TeleopMain2 extends OpMode {
                  */
             } else if (intake_requested) {
                 intake.setPower(1);
-                leftShooter.setVelocity(0);
-                rightShooter.setVelocity(0);
-                indexer.setVelocity(-1400);   // max 2800 ~ 3000rpm
+                if (USE_INDEXER) {
+                    leftShooter.setVelocity(0);
+                    rightShooter.setVelocity(0);
+                    indexer.setVelocity(-1400);   // max 2800 ~ 3000rpm
+                } else {
+                    leftShooter.setVelocity(-500);
+                    rightShooter.setVelocity(-500);
+                }
             } else {
                 intake.setPower(0);
                 leftShooter.setPower(0);
@@ -480,13 +669,19 @@ public class TeleopMain2 extends OpMode {
 
     static class DriveTarget {
         final Pose2D pose;
+        final Pose2D aim_at;
         final double position_threshold_mm;
         final double angular_threshold_degrees;
 
-        DriveTarget(Pose2D pose, double position_threshold_mm, double angular_threshold_degrees) {
+        DriveTarget(Pose2D pose, Pose2D aim_at, double position_threshold_mm, double angular_threshold_degrees) {
             this.pose = pose;
+            this.aim_at = aim_at;
             this.position_threshold_mm = position_threshold_mm;
             this.angular_threshold_degrees = angular_threshold_degrees;
+        }
+
+        DriveTarget(Pose2D pose, double position_threshold_mm, double angular_threshold_degrees) {
+            this(pose, null, position_threshold_mm, angular_threshold_degrees);
         }
 
         DriveTarget(Pose2D pose, double position_threshold_mm) {
@@ -494,19 +689,45 @@ public class TeleopMain2 extends OpMode {
         }
     }
 
-    boolean at_target(DriveTarget target, Pose2D current_pose) {
-        return at_target(target.pose, current_pose, target.position_threshold_mm, target.angular_threshold_degrees);
+    boolean aimed_at(Pose2D target_pose, Pose2D current_pose, double aimed_at_target_threshold_degrees) {
+        double target_heading_degrees = AngleUnit.DEGREES.fromRadians(
+                get_field_relative_heading_from_pose_radians(current_pose, target_pose.getX(DistanceUnit.MM), target_pose.getY(DistanceUnit.MM)));
+        return Math.abs(AngleUnit.normalizeRadians(target_heading_degrees - current_pose.getHeading(AngleUnit.DEGREES))) < aimed_at_target_threshold_degrees;
     }
 
-    void drive_along_path(List<DriveTarget> waypoints, DriveToPose driveToPose) {
-        if (waypoints != null && !waypoints.isEmpty()) {
-            DriveTarget target = waypoints.get(0);
-            if (at_target(target, driveToPose.current_pose)) {
-                waypoints.remove(0);
-            } else {
-                driveToPose.run(target.pose);
-            }
+    boolean at_target(DriveTarget target, Pose2D current_pose) {
+        if (target.aim_at != null) {
+            return at_target(target.pose, current_pose, target.position_threshold_mm, Double.POSITIVE_INFINITY) && 
+                aimed_at(target.aim_at, current_pose, target.angular_threshold_degrees);
+        } else {
+            return at_target(target.pose, current_pose, target.position_threshold_mm, target.angular_threshold_degrees);
         }
+    }
+
+    double get_field_relative_heading_from_pose_radians(Pose2D pose, double target_x_mm, double target_y_mm) {
+        double dx = target_x_mm - pose.getX(DistanceUnit.MM);
+        double dy = target_y_mm - pose.getY(DistanceUnit.MM);
+        return Math.atan2(dy, dx);
+    }
+
+    void drive_to_pose_while_aiming_at_target(Pose2D drive_target, Pose2D aim_target) {
+        double heading = get_field_relative_heading_from_pose_radians(state.robot_pose, aim_target.getX(DistanceUnit.MM), aim_target.getY(DistanceUnit.MM));
+        Pose2D target = new Pose2D(DistanceUnit.MM, drive_target.getX(DistanceUnit.MM), drive_target.getY(DistanceUnit.MM), AngleUnit.RADIANS, heading);
+        drive_to_pose(target);
+    }
+
+    void drive_to_pose(Pose2D target_pose) {
+        double current_heading = state.robot_pose.getHeading(AngleUnit.RADIANS);
+
+        double dx = target_pose.getX(DistanceUnit.MM) - state.robot_pose.getX(DistanceUnit.MM);
+        double dy = target_pose.getY(DistanceUnit.MM) - state.robot_pose.getY(DistanceUnit.MM);
+        double dz = AngleUnit.normalizeRadians(target_pose.getHeading(AngleUnit.RADIANS) - current_heading);
+
+        double forward =  (dx * DRIVE_TO_POSE_DRIVE_KP - state.vel_x * DRIVE_TO_POSE_DRIVE_KD);
+        double right   = -(dy * DRIVE_TO_POSE_DRIVE_KP - state.vel_y * DRIVE_TO_POSE_DRIVE_KD);
+        double rotate  = -(dz * DRIVE_TO_POSE_TURN_KP);
+
+        driveFieldRelative(forward, right, rotate, current_heading);
     }
 
     boolean at_target(Pose2D target_pose, Pose2D current_pose, double position_threshold_mm, double angular_threshold_degrees) {
@@ -514,6 +735,34 @@ public class TeleopMain2 extends OpMode {
         double dy = Math.abs(target_pose.getY(DistanceUnit.MM) - current_pose.getY(DistanceUnit.MM));
         double dz = Math.abs(AngleUnit.normalizeDegrees(target_pose.getHeading(AngleUnit.DEGREES) - current_pose.getHeading(AngleUnit.DEGREES)));
         return dx < position_threshold_mm && dy < position_threshold_mm && dz < angular_threshold_degrees;
+    }
+
+    class PIDController {
+        double last_t = 0;
+        double last_error = 0;
+
+        double integral = 0;
+
+        final double kp, ki, kd;
+
+        PIDController(double kp, double ki, double kd) {
+            this.kp = kp;
+            this.ki = ki;
+            this.kd = kd;
+        }
+
+        double calculate(double error) {
+            double output = 0;
+            if (last_t != 0) {
+                double dt = time - last_t;
+                integral += error * dt;
+                double derivative = (error - last_error) / dt;
+                output = kp * error + ki * integral + kd * derivative;
+            }
+            last_error = error;
+            last_t = time;
+            return output;
+        }
     }
 
     // zone id:
@@ -548,32 +797,6 @@ public class TeleopMain2 extends OpMode {
         int zone_y = y < -1 ? -2 : y > 1 ? 2 : 0;
 
         return new Zone(zone_x, zone_y);
-    }
-
-    class DriveToPose {
-        double vel_x = 0;
-        double vel_y = 0;
-        Pose2D current_pose;
-
-        void update(Pose2D current_pose, double vel_x, double vel_y) {
-            this.current_pose = current_pose;
-            this.vel_x = vel_x;
-            this.vel_y = vel_y;
-        }
-
-        void run(Pose2D target_pose) {
-            double current_heading = current_pose.getHeading(AngleUnit.RADIANS);
-
-            double dx = target_pose.getX(DistanceUnit.MM) - current_pose.getX(DistanceUnit.MM);
-            double dy = target_pose.getY(DistanceUnit.MM) - current_pose.getY(DistanceUnit.MM);
-            double dz = AngleUnit.normalizeRadians(target_pose.getHeading(AngleUnit.RADIANS) - current_heading);
-
-            double forward =  (dx * DRIVE_TO_POSE_DRIVE_KP - vel_x * DRIVE_TO_POSE_DRIVE_KD);
-            double right   = -(dy * DRIVE_TO_POSE_DRIVE_KP - vel_y * DRIVE_TO_POSE_DRIVE_KD);
-            double rotate  = -(dz * DRIVE_TO_POSE_TURN_KP);
-
-            driveFieldRelative(forward, right, rotate, current_heading);
-        }
     }
 
     // This routine drives the robot field relative
