@@ -1,6 +1,9 @@
 package org.firstinspires.ftc.teamcode;
 
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
+import com.qualcomm.hardware.limelightvision.LLResult;
+import com.qualcomm.hardware.limelightvision.LLResultTypes;
+import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
@@ -11,10 +14,21 @@ import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
+import org.firstinspires.ftc.robotcore.external.matrices.OpenGLMatrix;
+import org.firstinspires.ftc.robotcore.external.matrices.VectorF;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.CurrentUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.AxesOrder;
+import org.firstinspires.ftc.robotcore.external.navigation.AxesReference;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.Orientation;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
+import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
+import org.firstinspires.ftc.robotcore.external.navigation.Position;
+import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
+import org.firstinspires.ftc.vision.apriltag.AprilTagClusterMemberMetadata;
+import org.firstinspires.ftc.vision.apriltag.AprilTagGameDatabase;
+import org.firstinspires.ftc.vision.apriltag.AprilTagLibrary;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,7 +41,7 @@ public class TeleopMain2 extends OpMode {
         BLUE,
     }
 
-    static final Aliance aliance = Aliance.BLUE;
+    static final Aliance aliance = Aliance.RED;
 
     // Hardware
     DcMotor frontLeftDrive;
@@ -41,6 +55,9 @@ public class TeleopMain2 extends OpMode {
     GoBildaPinpointDriver pinpoint;
     Servo turretServo;
     Servo intakeServo;
+    Limelight3A limelight;
+
+    static final boolean USE_INDEXER = true;
 
     // Constants
     static final double PINPOINT_X_POT_OFFSET_LEFT_MM = 104.9;
@@ -48,19 +65,44 @@ public class TeleopMain2 extends OpMode {
 
     static final double TURRET_OFFSET_X_MM = -110.737;
     static final double TURRET_OFFSET_Y_MM = 0;
-    static final double TURRET_MIN_HEADING_DEGREES = 0;
-    static final double TURRET_MAX_HEADING_DEGREES = 240;
 
-    static final boolean USE_INDEXER = false;
+    static final double TURRET_SERVO_RANGE_DEGREES = 270;
+    static final double TURRET_MIN_HEADING_DEGREES = -TURRET_SERVO_RANGE_DEGREES / 2 * (67.0 / 86.0);
+    static final double TURRET_MAX_HEADING_DEGREES =  TURRET_SERVO_RANGE_DEGREES / 2 * (67.0 / 86.0);
+    static final double TURRET_SERVO_BIAS_DEGREES = -1.5;   // used to compensate assembly error
+
+    static final double INTAKE_SERVO_RANGE_DEGREES = 270;
+    static final double INTAKE_SERVO_SHOVEL_DOWN_DEGREES = 125;
 
     static final double SHOOTER_MOTOR_RAMP_UP_TIME = 4;
     static final double SHOOTER_MOTOR_NEEDS_RAMPING_CURRENT_THRESHOLD = 0.15;
 //    static final double SHOOTER_MOTOR_MAX_VELOCITY_TPS = 2400;   // 6000 (rpm) / 60 (sec) * 28 (ppr) * (24 / 28) (gear ratio)
     static final double SHOOTER_MOTOR_MAX_VELOCITY_TPS = 1600;   // based on encoder reading
-    static final double SHOOTER_AT_VELOCITY_TOLERANCE_TPS = 30;
-    final PIDFCoefficients SHOOTER_PIDF = new PIDFCoefficients(15, 2, 3, 0);  // default values are 10, 3, 0, 0
+    // static final double SHOOTER_AT_VELOCITY_TOLERANCE_TPS = 80;
+    // 左右飞轮转速都 >= (目标转速 - SHOOTER_ENTER_SHOOT_TOLERANCE_TPS) 时进入 SHOOT 供弹
+    static final double SHOOTER_ENTER_SHOOT_TOLERANCE_TPS = 40;
+    // SHOOT 状态下任一飞轮转速 < (目标转速 - SHOOTER_EXIT_SHOOT_DROP_TPS) 时退回 ACCELERATE 停供弹回速
+    static final double SHOOTER_EXIT_SHOOT_DROP_TPS = 60;
+    final PIDFCoefficients SHOOTER_PIDF = new PIDFCoefficients(50, 2, 3, 20);  // default values are 10, 3, 0, 0
 
     static final double TARGET_AIM_HEADING_TOLERANCE_DEGREES = 1;
+
+    static final double CAMERA_FROM_TURRET_X_MM = 42.095;
+    static final double CAMERA_FROM_TURRET_Y_MM = -131.848;
+    static final double CAMERA_FROM_TURRET_Z_MM = 13.048;
+    static final double CAMERA_PITCH_DEGREES = 45.461;
+    static final double CAMERA_ROLL_DEGREES  = 0;
+    static final double CAMERA_YAW_DEGREES   = 0;
+
+    static final float HIVE_PIVOT_HEIGHT_MM = 1116.5f;
+    static final float HIVE_CENTER_TO_CENTER_MM = 647.5f;
+
+    static final VectorF HIVE_PIVOT_RED_FIELD_POSITION_MM  = new VectorF(0,  HIVE_CENTER_TO_CENTER_MM / 2, HIVE_PIVOT_HEIGHT_MM);
+    static final VectorF HIVE_PIVOT_BLUE_FIELD_POSITION_MM = new VectorF(0, -HIVE_CENTER_TO_CENTER_MM / 2, HIVE_PIVOT_HEIGHT_MM);
+
+    // These are when the cells are level, not tipped
+    static final double HIVE_PIVOT_TO_CELL_Z_MM = DistanceUnit.MM.fromInches(5.622 - 1.468);   // cell center to tag 5.622in, pivot to tag 1.468in
+    static final double HIVE_PIVOT_TO_CELL_X_MM = 1090.0 / 2;
 
     static final double DRIVE_TO_POSE_DRIVE_KP = 1.0 / 300.0;
     static final double DRIVE_TO_POSE_DRIVE_KD = 0.0007;
@@ -73,7 +115,7 @@ public class TeleopMain2 extends OpMode {
     final Pose2D START_POSE_BLUE0 = new Pose2D(DistanceUnit.MM,  1640, -1620, AngleUnit.DEGREES, 180);
     final Pose2D START_POSE_BLUE1 = new Pose2D(DistanceUnit.MM, -1640, -1620, AngleUnit.DEGREES, 0);
 
-    final Pose2D GAME_START_POSE = START_POSE_BLUE1;
+    final Pose2D GAME_START_POSE = START_POSE_RED1;
 
     final Pose2D HIVE_RED0_POSE  = get_zone_pose( 0.5,  0.5, 180);
     final Pose2D HIVE_RED1_POSE  = get_zone_pose(-0.5,  0.5, 0);
@@ -92,7 +134,14 @@ public class TeleopMain2 extends OpMode {
     final DriveTarget LOADING_ZONE_RED  = new DriveTarget(get_zone_pose( 1.5,  2.5, 0), 50);
     final DriveTarget LOADING_ZONE_BLUE0 = new DriveTarget(get_zone_pose(-1.5, -2.5, 180), 50);
     final DriveTarget LOADING_ZONE_BLUE1 = new DriveTarget(get_zone_pose(-1.0, -2.5, 180), 50);
-    final DriveTarget LOADING_ZONE_BLUE2 = new DriveTarget(get_zone_pose(-1.0, -2.5, 180), 50);
+    final DriveTarget LOADING_ZONE_BLUE2 = new DriveTarget(get_zone_pose(-2.0, -2.5, 180), 50);
+
+    final Pose2D FLOWER_RED1 = get_zone_pose(-1, 3, 90);
+    final DriveTarget TAKE_POLLEN_FLOWER_RED1 = new DriveTarget(get_zone_pose(-1.1, 2, 90), FLOWER_RED1, 200, 30);
+
+    Task TAKE_POLLEN_RED1 = new SequentialTasks(
+        new AutoDriveToTarget(TAKE_POLLEN_FLOWER_RED1)
+    );
 
     final Task AUTO_BLUE1 = new SequentialTasks(
         new AutoDriveToTarget(SCORE_TARGET_BLUE0),
@@ -105,13 +154,13 @@ public class TeleopMain2 extends OpMode {
     );
 
     final Task AUTO_BLUE2 = new SequentialTasks(
-            new WaitSeconds(15),
-            new AutoDriveToTarget(SCORE_TARGET_BLUE1),
-            new RunShooterVelocitySeconds(1000, 3),
+        new WaitSeconds(15),
+        new AutoDriveToTarget(SCORE_TARGET_BLUE1),
+        new RunShooterVelocitySeconds(1000, 3),
         new AutoDriveToTarget(LOADING_ZONE_BLUE2)
     );
 
-    final Task SELECTED_AUTO = AUTO_BLUE2;
+    final Task SELECTED_AUTO = AUTO_BLUE1;
 
     // Robot dimension
     //
@@ -154,8 +203,14 @@ public class TeleopMain2 extends OpMode {
             int left_shooter_ticks  = leftShooter.getCurrentPosition();
             int right_shooter_ticks = rightShooter.getCurrentPosition();
             double left_current = leftShooter.getCurrent(CurrentUnit.AMPS);
-            left_shooter_tps  = (left_shooter_ticks  - left_shooter_prev_ticks)  / dt;
-            right_shooter_tps = (right_shooter_ticks - right_shooter_prev_ticks) / dt;
+
+            if (dt != 0) {
+                left_shooter_tps  = (left_shooter_ticks  - left_shooter_prev_ticks)  / dt;
+                right_shooter_tps = (right_shooter_ticks - right_shooter_prev_ticks) / dt;
+            } else {
+                left_shooter_tps = 0;
+                right_shooter_tps = 0;
+            }
 
             vel_x = pinpoint.getVelX(DistanceUnit.MM);
             vel_y = pinpoint.getVelY(DistanceUnit.MM);
@@ -192,6 +247,8 @@ public class TeleopMain2 extends OpMode {
         turretServo = hardwareMap.get(Servo.class, "shooter_servo");                // control servo 0
         intakeServo = hardwareMap.get(Servo.class, "intake_servo");                 // control servo 1
 
+        limelight = hardwareMap.get(Limelight3A.class, "limelight");
+
         frontLeftDrive.setDirection(DcMotorSimple.Direction.REVERSE);
         backLeftDrive.setDirection(DcMotorSimple.Direction.REVERSE);
         leftShooter.setDirection(DcMotorSimple.Direction.REVERSE);
@@ -200,7 +257,7 @@ public class TeleopMain2 extends OpMode {
         frontLeftDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         frontRightDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         backLeftDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        frontRightDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        backRightDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
 
         leftShooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         rightShooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
@@ -214,11 +271,17 @@ public class TeleopMain2 extends OpMode {
         leftShooter.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, SHOOTER_PIDF);
         rightShooter.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, SHOOTER_PIDF);
 
+        turret_set_angle_degrees(0);
+        shovel_up();
+
         // init pinpoint
         pinpoint.setOffsets(PINPOINT_X_POT_OFFSET_LEFT_MM, PINPOINT_Y_POT_OFFSET_FORWARD_MM, DistanceUnit.MM);
         pinpoint.setEncoderResolution(GoBildaPinpointDriver.GoBildaOdometryPods.goBILDA_4_BAR_POD);
         pinpoint.setEncoderDirections(GoBildaPinpointDriver.EncoderDirection.FORWARD, GoBildaPinpointDriver.EncoderDirection.FORWARD);
         pinpoint.resetPosAndIMU();
+
+        limelight.pipelineSwitch(0);
+        limelight.start();
     }
 
     @Override
@@ -234,6 +297,9 @@ public class TeleopMain2 extends OpMode {
 
     @Override
     public void start() {
+       AprilTagLibrary tags = AprilTagGameDatabase.getBioBuzzTagLibrary();
+//        AprilTagClusterMetadata cluster = tags.lookupCluster(4);
+//        cluster.
     }
 
     @Override
@@ -241,18 +307,33 @@ public class TeleopMain2 extends OpMode {
         Gamepad gamepad = gamepad1;
         loop_update_state_variables();
 
+        if (gamepad.a) {
+            turret_set_angle_degrees(-45);
+        } else if (gamepad.b) {
+            turret_set_angle_degrees(-90);
+        } else if (gamepad.x) {
+            turret_set_angle_degrees(45);
+        } else if (gamepad.y) {
+            turret_set_angle_degrees(90);
+        } else {
+            turret_set_angle_degrees(0);
+        }
+
         if (gamepad.leftTriggerWasPressed()) {
-            SELECTED_AUTO.run(true);
+            TAKE_POLLEN_RED1.run(true);
         } else if (gamepad.left_trigger_pressed) {
-            SELECTED_AUTO.run(false);
+            TAKE_POLLEN_RED1.run(false);
             auto_drive.run();
             intake_shooter.apply_motor_control();
         } else {
 
-        auto_drive.run_with_condition(gamepad.a, SCORE_TARGET_RED0);
-        auto_drive.run_with_condition(gamepad.b, SCORE_TARGET_RED1);
-        auto_drive.run_with_condition(gamepad.x, SCORE_TARGET_BLUE0);
-        auto_drive.run_with_condition(gamepad.y, SCORE_TARGET_BLUE1);
+            Pose2D aim_target = get_score_aim_target();
+//            turret_aim_at_target(aim_target.getX(DistanceUnit.MM), aim_target.getY(DistanceUnit.MM));
+
+//        auto_drive.run_with_condition(gamepad.a, SCORE_TARGET_RED0);
+//        auto_drive.run_with_condition(gamepad.b, SCORE_TARGET_RED1);
+//        auto_drive.run_with_condition(gamepad.x, SCORE_TARGET_BLUE0);
+//        auto_drive.run_with_condition(gamepad.y, SCORE_TARGET_BLUE1);
 
 //        auto_drive.run_with_condition(gamepad.right_bumper, DRIVE_TARGET_ORIGIN);
 
@@ -262,12 +343,14 @@ public class TeleopMain2 extends OpMode {
         //         01              1000
         //
 
-        shooter_run_with_condition(gamepad.dpad_up,     1150);
-        shooter_run_with_condition(gamepad.dpad_down,   1100);
-        shooter_run_with_condition(gamepad.dpad_left,   1200);
-        shooter_run_with_condition(gamepad.dpad_right,  1250);
+        if (gamepad.dpad_down) {
+            shovel_down();
+        } else {
+            shovel_up();
+        }
+
 //        shooter_run_with_condition(gamepad.a,           950);
-        shooter_run_with_condition(gamepad.right_bumper,           1000);
+        shooter_run_with_condition(gamepad.right_bumper,           950);
 //        shooter_run_with_condition(gamepad.x,           900);
 //        shooter_run_with_condition(gamepad.y,           850);
 
@@ -287,15 +370,11 @@ public class TeleopMain2 extends OpMode {
                 y = gamepad.left_stick_y;
             }
 
-            if (gamepad.left_trigger > 0.5) {
-                Pose2D aim_target = state.robot_pose.getX(DistanceUnit.MM) > 0 ? HIVE_RED0_POSE : HIVE_RED1_POSE;
-                drive_field_relative_aiming_at_target(x, y, aim_target.getX(DistanceUnit.MM), aim_target.getY(DistanceUnit.MM), state.robot_pose);
-            } else if (gamepad.right_trigger > 0.5) {
-                Pose2D aim_target = state.robot_pose.getX(DistanceUnit.MM) > 0 ? HIVE_BLUE0_POSE : HIVE_BLUE1_POSE;
-                drive_field_relative_aiming_at_target(x, y, aim_target.getX(DistanceUnit.MM), aim_target.getY(DistanceUnit.MM), state.robot_pose);
-            } else {
-                driveFieldRelative(x, y, z*z*z, state.robot_pose.getHeading(AngleUnit.RADIANS));
-            }
+//            if (gamepad.left_trigger > 0.5) {
+//                drive_field_relative_aiming_at_target(x, y, aim_target.getX(DistanceUnit.MM), aim_target.getY(DistanceUnit.MM), state.robot_pose);
+//            } else {
+//                driveFieldRelative(x, y, z*z*z, state.robot_pose.getHeading(AngleUnit.RADIANS));
+//            }
         }
 
         }
@@ -305,6 +384,8 @@ public class TeleopMain2 extends OpMode {
 
     void loop_update_state_variables() {
         state.update();
+        LLResult result = limelight.getLatestResult();
+
         telemetry.addData("t", time);
         telemetry.addData("left shooter TPS", state.left_shooter_tps);
         telemetry.addData("left velocity TPS", leftShooter.getVelocity());
@@ -312,7 +393,174 @@ public class TeleopMain2 extends OpMode {
         telemetry.addData("right velocity TPS", rightShooter.getVelocity());
         telemetry.addData("d left current", state.d_left_current);
         telemetry.addData("robot pose", state.robot_pose);
+
+        if (result.isValid()) {
+
+            double captureLatency = result.getCaptureLatency();
+            double targetingLatency = result.getTargetingLatency();
+
+            telemetry.addData("LL Latency", captureLatency + targetingLatency);
+            List<LLResultTypes.FiducialResult> fiducialResults = result.getFiducialResults();
+            for (LLResultTypes.FiducialResult fr : fiducialResults) {
+                Pose3D target_pose = fr.getTargetPoseCameraSpace();
+                VectorF offset = get_tag_offset_to_cell_opening(fr.getFiducialId());
+
+                telemetry.addData("Fiducial", "ID: %d, Family: %s, tx: %.2f, ty: %.2f",
+                        fr.getFiducialId(), fr.getFamily(),
+                        fr.getTargetXDegrees(), fr.getTargetYDegrees());
+                telemetry.addData("Tag camera pose", target_pose);
+                if (offset == null) continue;
+
+                OpenGLMatrix cameraFromTag = pose_to_matrix_mm(target_pose);
+                // Team offsets define +Z into the tag/cell; Limelight target-space
+                // +Z points outward from the tag face. Convert that axis sign here.
+                OpenGLMatrix tagFromOpening = OpenGLMatrix.translation(
+                        offset.get(0), offset.get(1), -offset.get(2));
+                OpenGLMatrix cameraFromOpening = cameraFromTag.multiplied(tagFromOpening);
+                VectorF openingCamera = cameraFromOpening
+                        .multiplied(new VectorF(0, 0, 0, 1));
+                telemetry.addData("Opening camera (mm)", "x %.1f, y %.1f, z %.1f",
+                        openingCamera.get(0), openingCamera.get(1), openingCamera.get(2));
+            }
+        }
+
     }
+
+    enum TagCluster {
+        RED_SCORING,
+        RED_AUDIENCE,
+        BLUE_SCORING,
+        BLUE_AUDIENCE,
+    }
+
+    TagCluster match_tag_cluster(int id) {
+        if (id >= 30 && id <= 33) {
+            return TagCluster.RED_SCORING;
+        }
+        if (id >= 34 && id <= 37) {
+            return TagCluster.RED_AUDIENCE;
+        }
+        if (id >= 38 && id <= 41) {
+            return TagCluster.BLUE_AUDIENCE;
+        }
+        if (id >= 42 && id <= 45) {
+            return TagCluster.BLUE_SCORING;
+        }
+        return null;
+    }
+
+    static final float TAG0_OFFSET_X_MM = (float) DistanceUnit.MM.fromInches(6.50);
+    static final float TAG1_OFFSET_X_MM = (float) DistanceUnit.MM.fromInches(2.75);
+    static final float TAG_OFFSET_Y_MM  = (float) DistanceUnit.MM.fromInches(7.1874);
+    static final float TAG_OFFSET_Z_MM  = (float) DistanceUnit.MM.fromInches(5.622);
+
+    // These offsets are in tag space, x -> right, y -> down, z -> into the tag
+    VectorF get_tag_offset_to_cell_opening(int id) {
+        TagCluster cluster = match_tag_cluster(id);
+        if (cluster == null) return null;
+        int tag_index;
+        switch (cluster) {
+            case RED_SCORING:       tag_index = id - 30;    break;
+            case RED_AUDIENCE:      tag_index = id - 34;    break;
+            case BLUE_AUDIENCE:     tag_index = id - 38;    break;
+            case BLUE_SCORING:      tag_index = id - 42;    break;
+            default: return null;
+        };
+
+        switch (tag_index) {
+            case 0:
+                return new VectorF( TAG0_OFFSET_X_MM, -TAG_OFFSET_Y_MM, TAG_OFFSET_Z_MM);
+            case 1:
+                return new VectorF( TAG1_OFFSET_X_MM, -TAG_OFFSET_Y_MM, TAG_OFFSET_Z_MM);
+            case 2:
+                return new VectorF(-TAG1_OFFSET_X_MM, -TAG_OFFSET_Y_MM, TAG_OFFSET_Z_MM);
+            case 3:
+                return new VectorF(-TAG0_OFFSET_X_MM, -TAG_OFFSET_Y_MM, TAG_OFFSET_Z_MM);
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * Converts Limelight targetPoseCameraSpace to FTC homogeneous coordinates.
+     * Limelight reports translation in meters; this OpMode's offsets use mm.
+     * Limelight camera/target axes are +X right, +Y down, +Z forward/out.
+     *
+     * Limelight publishes the target pose as (x,y,z,pitch,yaw,roll), while the FTC
+     * YawPitchRollAngles accessors name rotations by axis: roll about X, pitch
+     * about Y, yaw about Z. FTC EXTRINSIC XYZ therefore takes (roll,pitch,yaw),
+     * not the Limelight wire order. This is equivalent to yaw-pitch-roll about
+     * the fixed camera axes. Translation remains the reported camera-space XYZ.
+     */
+    OpenGLMatrix pose_to_matrix_mm(Pose3D pose) {
+        Position p = pose.getPosition().toUnit(DistanceUnit.MM);
+        YawPitchRollAngles ypr = pose.getOrientation();
+        OpenGLMatrix rotation = Orientation.getRotationMatrix(
+                AxesReference.EXTRINSIC,
+                AxesOrder.XYZ,
+                AngleUnit.DEGREES,
+                (float) ypr.getRoll(AngleUnit.DEGREES),
+                (float) ypr.getPitch(AngleUnit.DEGREES),
+                (float) ypr.getYaw(AngleUnit.DEGREES));
+        OpenGLMatrix translation = OpenGLMatrix.translation(
+                (float) p.x, (float) p.y, (float) p.z);
+        return translation.multiplied(rotation);
+    }
+
+    VectorF position_to_vec4_mm(Position position) {
+        position = position.toUnit(DistanceUnit.MM);
+        return new VectorF((float)position.x, (float)position.y, (float)position.z, 1);
+    }
+
+    final ArrayList<AprilTagClusterMemberMetadata> CLUSTER_RED_SCORING_INCHES   = getBioBuzzCluster(30);
+    final ArrayList<AprilTagClusterMemberMetadata> CLUSTER_RED_AUDIENCE_INCHES  = getBioBuzzCluster(34);
+    final ArrayList<AprilTagClusterMemberMetadata> CLUSTER_BLUE_AUDIENCE_INCHES = getBioBuzzCluster(38);
+    final ArrayList<AprilTagClusterMemberMetadata> CLUSTER_BLUE_SCORING_INCHES  = getBioBuzzCluster(42);
+
+    // stores the tag offsets from cell opening in inches
+    private static ArrayList<AprilTagClusterMemberMetadata> getBioBuzzCluster(int firstID) {
+        final double tagSize = 3.25;
+        final float  offsetY = 7.1874f;
+        final float  offsetZ = -5.622f;
+
+        final VectorF TagL1 = new VectorF(-6.50f, offsetY, offsetZ);
+        final VectorF TagL2 = new VectorF(-2.75f, offsetY, offsetZ);
+        final VectorF TagR1 = new VectorF( 2.75f, offsetY, offsetZ);
+        final VectorF TagR2 = new VectorF( 6.50f, offsetY, offsetZ);
+
+        ArrayList<AprilTagClusterMemberMetadata> cluster = new ArrayList<>();
+
+        cluster.add(new AprilTagClusterMemberMetadata(firstID, TagL1, tagSize));
+        cluster.add(new AprilTagClusterMemberMetadata(firstID + 1, TagL2, tagSize));
+        cluster.add(new AprilTagClusterMemberMetadata(firstID + 2, TagR1, tagSize));
+        cluster.add(new AprilTagClusterMemberMetadata(firstID + 3, TagR2, tagSize));
+
+        return cluster;
+    }
+
+    void shovel_set_position_degrees(double degrees) {
+        if (degrees >= 0 && degrees <= INTAKE_SERVO_RANGE_DEGREES) {
+            intakeServo.setPosition(degrees / INTAKE_SERVO_RANGE_DEGREES);
+        }
+    }
+
+    void shovel_up() {
+        shovel_set_position_degrees(0);
+    }
+
+    void shovel_down() {
+        shovel_set_position_degrees(INTAKE_SERVO_SHOVEL_DOWN_DEGREES);
+    }
+
+    Task ShovelDown = start -> {
+        shovel_down();
+        return true;
+    };
+
+    Task ShovelUp = start -> {
+        shovel_up();
+        return true;
+    };
 
     class AutoDriveToTarget implements Task {
         final DriveTarget target;
@@ -459,8 +707,16 @@ public class TeleopMain2 extends OpMode {
         }
     }
 
+    Pose2D get_score_aim_target() {
+        if (aliance == Aliance.RED) {
+            return state.robot_pose.getX(DistanceUnit.MM) > 0 ? HIVE_RED0_POSE : HIVE_RED1_POSE;
+        } else {
+            return state.robot_pose.getX(DistanceUnit.MM) > 0 ? HIVE_BLUE0_POSE : HIVE_BLUE1_POSE;
+        }
+    }
+
     void shoot_at_target(Pose2D target_pose, Pose2D robot_pose) {
-        Pose2D turret_pose = turret_get_pose(get_turret_heading_radians());
+        Pose2D turret_pose = turret_get_pose();
         double turret_field_heading_degrees = turret_pose.getHeading(AngleUnit.DEGREES);
         double target_field_heading_degrees = AngleUnit.DEGREES.fromRadians(
                 get_field_relative_heading_from_pose_radians(turret_pose, target_pose.getX(DistanceUnit.MM), target_pose.getY(DistanceUnit.MM)));
@@ -478,7 +734,16 @@ public class TeleopMain2 extends OpMode {
         turret_set_angle_degrees(AngleUnit.normalizeDegrees(target_field_heading_degrees - robot_heading_degrees));
     }
 
+    void turret_aim_at_target(double target_x_mm, double target_y_mm) {
+        Pose2D turret_pose = turret_get_pose();
+        double target_field_heading_degrees = AngleUnit.DEGREES.fromRadians(
+                get_field_relative_heading_from_pose_radians(turret_pose, target_x_mm, target_y_mm));
+        double robot_heading_degrees = state.robot_pose.getHeading(AngleUnit.DEGREES);
+        turret_set_angle_degrees(AngleUnit.normalizeDegrees(target_field_heading_degrees - robot_heading_degrees));
+    }
+
     void turret_set_angle_degrees(double degrees) {
+        degrees += TURRET_SERVO_BIAS_DEGREES;
         if (degrees >= TURRET_MIN_HEADING_DEGREES && degrees <= TURRET_MAX_HEADING_DEGREES) {
             double output = (degrees - TURRET_MIN_HEADING_DEGREES) / (TURRET_MAX_HEADING_DEGREES - TURRET_MIN_HEADING_DEGREES);
             turretServo.setPosition(output);
@@ -490,18 +755,24 @@ public class TeleopMain2 extends OpMode {
         return 0;
     }
 
-    double get_turret_heading_radians() {
-        // TODO: not implemented
-        return 0;
+    double turret_get_heading_radians() {
+        return AngleUnit.RADIANS.fromDegrees(turret_get_heading_degrees());
     }
 
-    Pose2D turret_get_pose(double turret_heading_radians) {
+    double turret_get_heading_degrees() {
+        double pos = turretServo.getPosition();
+        double position_degrees = TURRET_MIN_HEADING_DEGREES + pos * (TURRET_MAX_HEADING_DEGREES - TURRET_MIN_HEADING_DEGREES);
+        position_degrees -= TURRET_SERVO_BIAS_DEGREES;
+        return position_degrees;
+    }
+
+    Pose2D turret_get_pose() {
         double robot_heading = state.robot_pose.getHeading(AngleUnit.RADIANS);
         double cos = Math.cos(robot_heading);
         double sin = Math.sin(robot_heading);
         double x = state.robot_pose.getX(DistanceUnit.MM) + TURRET_OFFSET_X_MM * cos - TURRET_OFFSET_Y_MM * sin;
         double y = state.robot_pose.getY(DistanceUnit.MM) + TURRET_OFFSET_X_MM * sin + TURRET_OFFSET_Y_MM * cos;
-        return new Pose2D(DistanceUnit.MM, x, y, AngleUnit.RADIANS, robot_heading + turret_heading_radians);
+        return new Pose2D(DistanceUnit.MM, x, y, AngleUnit.RADIANS, robot_heading + turret_get_heading_radians());
     }
 
     void drive_field_relative_aiming_at_target(double forward, double right, double target_x_mm, double target_y_mm, Pose2D robot_pose) {
@@ -591,11 +862,20 @@ public class TeleopMain2 extends OpMode {
         }
     }
 
+    boolean can_shoot() {
+        boolean at_velocity = intake_shooter.shooter_at_target_velocity();
+        boolean aimed_at = aimed_at(get_score_aim_target(), turret_get_pose(), TARGET_AIM_HEADING_TOLERANCE_DEGREES);
+        telemetry.addData("at velocity", at_velocity);
+        telemetry.addData("aimed at", aimed_at);
+        return at_velocity && aimed_at;
+    }
+
     class IntakeShooter {
         boolean intake_requested = false;
         double shooter_power = -1;
         double shooter_velocity_tps = -1;
         boolean shooter_needs_ramping = false;
+        boolean is_shooting = false;
         final ElapsedTime shooter_start_timer = new ElapsedTime();
 
         void intake_request_start() {
@@ -627,9 +907,20 @@ public class TeleopMain2 extends OpMode {
         }
 
         boolean shooter_at_target_velocity() {
-            double avg = 0.5 * (leftShooter.getVelocity() + rightShooter.getVelocity());
-            double shooter_at_target_min_velocity = shooter_velocity_tps - 5;
-            return avg > shooter_at_target_min_velocity && avg < shooter_at_target_min_velocity + SHOOTER_AT_VELOCITY_TOLERANCE_TPS;
+            double left_tps = leftShooter.getVelocity();
+            double right_tps = rightShooter.getVelocity();
+            if (is_shooting) {
+                double exit_tps = shooter_velocity_tps - SHOOTER_EXIT_SHOOT_DROP_TPS;
+                if (left_tps < exit_tps || right_tps < exit_tps) {
+                    is_shooting = false;
+                }
+            } else {
+                double enter_tps = shooter_velocity_tps - SHOOTER_ENTER_SHOOT_TOLERANCE_TPS;
+                if (left_tps >= enter_tps && right_tps >= enter_tps) {
+                    is_shooting = true;
+                }
+            }
+            return is_shooting;
         }
 
         void apply_motor_control() {
@@ -637,8 +928,9 @@ public class TeleopMain2 extends OpMode {
                 double run_time = shooter_start_timer.seconds();
 
                 if (run_time < 0.1) {
-                    intake.setPower(-1);    // 理球
-                } else if (!shooter_at_target_velocity()) {
+                    // intake.setPower(-1);    // 理球
+                    intake.setPower(0);    // 使用indexer时不用理球
+                } else if (!can_shoot() ) {
                     intake.setPower(0);     // 停
                 } else {
                     intake.setPower(1);     // 供球
@@ -652,6 +944,8 @@ public class TeleopMain2 extends OpMode {
                     double index_velocity_tps = 1400;  // run indexer the same speed as intake
                     if (run_time < 0.1) {
                         indexer.setVelocity(-2800);
+                    } else if (!can_shoot()) {
+                        indexer.setVelocity(0);
                     } else {
                         indexer.setVelocity(index_velocity_tps);
                     }
@@ -676,17 +970,18 @@ public class TeleopMain2 extends OpMode {
             } else if (intake_requested) {
                 intake.setPower(1);
                 if (USE_INDEXER) {
-                    leftShooter.setVelocity(0);
-                    rightShooter.setVelocity(0);
-                    indexer.setVelocity(-1400);   // max 2800 ~ 3000rpm
+//                    leftShooter.setVelocity(0);
+//                    rightShooter.setVelocity(0);
+                    indexer.setVelocity(0);
+//                    indexer.setVelocity(-1400);   // max 2800 at ~3000rpm
                 } else {
                     leftShooter.setVelocity(-500);
                     rightShooter.setVelocity(-500);
                 }
             } else {
                 intake.setPower(0);
-                leftShooter.setPower(0);
-                rightShooter.setPower(0);
+//                leftShooter.setPower(0);
+//                rightShooter.setPower(0);
                 indexer.setVelocity(0);
             }
         }
@@ -717,12 +1012,12 @@ public class TeleopMain2 extends OpMode {
     boolean aimed_at(Pose2D target_pose, Pose2D current_pose, double aimed_at_target_threshold_degrees) {
         double target_heading_degrees = AngleUnit.DEGREES.fromRadians(
                 get_field_relative_heading_from_pose_radians(current_pose, target_pose.getX(DistanceUnit.MM), target_pose.getY(DistanceUnit.MM)));
-        return Math.abs(AngleUnit.normalizeRadians(target_heading_degrees - current_pose.getHeading(AngleUnit.DEGREES))) < aimed_at_target_threshold_degrees;
+        return Math.abs(AngleUnit.normalizeDegrees(target_heading_degrees - current_pose.getHeading(AngleUnit.DEGREES))) < aimed_at_target_threshold_degrees;
     }
 
     boolean at_target(DriveTarget target, Pose2D current_pose) {
         if (target.aim_at != null) {
-            return at_target(target.pose, current_pose, target.position_threshold_mm, Double.POSITIVE_INFINITY) && 
+            return at_target(target.pose, current_pose, target.position_threshold_mm, Double.POSITIVE_INFINITY) &&
                 aimed_at(target.aim_at, current_pose, target.angular_threshold_degrees);
         } else {
             return at_target(target.pose, current_pose, target.position_threshold_mm, target.angular_threshold_degrees);
@@ -765,7 +1060,6 @@ public class TeleopMain2 extends OpMode {
     class PIDController {
         double last_t = 0;
         double last_error = 0;
-
         double integral = 0;
 
         final double kp, ki, kd;
