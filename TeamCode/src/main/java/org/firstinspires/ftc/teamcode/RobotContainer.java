@@ -80,17 +80,18 @@ public class RobotContainer {
     static final double INTAKE_SERVO_RANGE_DEGREES = 270;
     static final double INTAKE_SERVO_SHOVEL_DOWN_DEGREES = 125;
 
+    static final double SHOOTER_VELOCITY_TPS = 950;
     static final double SHOOTER_MOTOR_RAMP_UP_TIME = 4;
     static final double SHOOTER_MOTOR_NEEDS_RAMPING_CURRENT_THRESHOLD = 0.15;
 //    static final double SHOOTER_MOTOR_MAX_VELOCITY_TPS = 2400;   // 6000 (rpm) / 60 (sec) * 28 (ppr) * (24 / 28) (gear ratio)
     static final double SHOOTER_MOTOR_MAX_VELOCITY_TPS = 1600;   // based on encoder reading
     // static final double SHOOTER_AT_VELOCITY_TOLERANCE_TPS = 80;
     // 左右飞轮转速都 >= (目标转速 - SHOOTER_ENTER_SHOOT_TOLERANCE_TPS) 时进入 SHOOT 供弹
-    static final double SHOOTER_ENTER_SHOOT_TOLERANCE_TPS = 40;
+    static final double SHOOTER_ENTER_SHOOT_TOLERANCE_TPS = 60;
     // SHOOT 状态下任一飞轮转速 < (目标转速 - SHOOTER_EXIT_SHOOT_DROP_TPS) 时退回 ACCELERATE 停供弹回速
     static final double SHOOTER_EXIT_SHOOT_DROP_TPS = 120;
     static final double SHOOTER_AT_SPEED_TIMER_SECONDS = 0.15;
-    final PIDFCoefficients SHOOTER_PIDF = new PIDFCoefficients(40, 2, 1, 20);  // default values are 10, 3, 0, 0
+    final PIDFCoefficients SHOOTER_PIDF = new PIDFCoefficients(40, 1.5, 3, 20.5);  // default values are 10, 3, 0, 0
 
     static final double TARGET_AIM_HEADING_TOLERANCE_DEGREES = 1;
 
@@ -219,7 +220,7 @@ public class RobotContainer {
                 WaitSeconds(15),
                 new AutoDriveToTarget(score_target),
                 WaitSeconds(0.5),
-                new RunShooterVelocitySeconds(950, 3),
+                new RunShooterVelocitySeconds(SHOOTER_VELOCITY_TPS, 3),
                 park
             );
     }
@@ -235,11 +236,11 @@ public class RobotContainer {
         return new SequentialTasks(
                 new AutoDriveToTarget(SCORE_TARGET_RED1),
                 WaitSeconds(0.5),
-                new RunShooterVelocitySeconds(950, 2),
+                new RunShooterVelocitySeconds(SHOOTER_VELOCITY_TPS, 2),
                 collect,
                 new AutoDriveToTarget(SCORE_TARGET_RED0),
                 WaitSeconds(0.5),
-                new RunShooterVelocitySeconds(950, 2),
+                new RunShooterVelocitySeconds(SHOOTER_VELOCITY_TPS, 2),
                 park
             );
     }
@@ -248,11 +249,11 @@ public class RobotContainer {
         return new SequentialTasks(
                 new AutoDriveToTarget(SCORE_TARGET_BLUE0),
                 WaitSeconds(0.5),
-                new RunShooterVelocitySeconds(950, 2),
+                new RunShooterVelocitySeconds(SHOOTER_VELOCITY_TPS, 2),
                 collect,
                 new AutoDriveToTarget(SCORE_TARGET_BLUE1),
                 WaitSeconds(0.5),
-                new RunShooterVelocitySeconds(950, 2),
+                new RunShooterVelocitySeconds(SHOOTER_VELOCITY_TPS, 2),
                 park
             );
     }
@@ -816,8 +817,8 @@ public class RobotContainer {
 
     /* Pre ramp up the shooter */
     public void start_shooter() {
-        leftShooter.setVelocity(950);
-        rightShooter.setVelocity(950);
+        leftShooter.setVelocity(SHOOTER_VELOCITY_TPS);
+        rightShooter.setVelocity(SHOOTER_VELOCITY_TPS);
     }
 
     /* Must be called in OpMode init_loop() and loop() */
@@ -857,7 +858,7 @@ public class RobotContainer {
         }
 
         if (gamepad.right_bumper) {
-            intake_shooter.shooter_set_velocity(950);
+            intake_shooter.shooter_set_velocity(SHOOTER_VELOCITY_TPS);
         } else {
             intake_shooter.shooter_set_velocity(0);
         }
