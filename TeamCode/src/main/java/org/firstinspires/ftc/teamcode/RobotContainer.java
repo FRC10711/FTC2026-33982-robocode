@@ -152,15 +152,15 @@ public class RobotContainer {
     static final DriveTarget GARDEN_RED  = new DriveTarget(new Pose2D(DistanceUnit.MM, -1300,  1620, AngleUnit.DEGREES, 180), 150, 30);
     static final DriveTarget GARDEN_BLUE = new DriveTarget(new Pose2D(DistanceUnit.MM,  1300, -1620, AngleUnit.DEGREES, 0), 150, 30);
 
-    static final DriveTarget LOADING_ZONE_NEAR_RED0  = new DriveTarget(get_zone_pose( 2.5,  2.0, 0), 50);
-    static final DriveTarget LOADING_ZONE_NEAR_RED1  = new DriveTarget(get_zone_pose( 0.5,  2.0, 0), 50);
-    static final DriveTarget LOADING_ZONE_NEAR_BLUE0 = new DriveTarget(get_zone_pose(-0.5, -2.0, 180), 50);
-    static final DriveTarget LOADING_ZONE_NEAR_BLUE1 = new DriveTarget(get_zone_pose(-2.5, -2.0, 180), 50);
+    static final DriveTarget LOADING_ZONE_NEAR_RED0  = new DriveTarget(get_zone_pose( 2.5,  2.0, 180), 50);
+    static final DriveTarget LOADING_ZONE_NEAR_RED1  = new DriveTarget(get_zone_pose( 0.5,  2.0, 180), 50);
+    static final DriveTarget LOADING_ZONE_NEAR_BLUE0 = new DriveTarget(get_zone_pose(-0.5, -2.0, 0), 50);
+    static final DriveTarget LOADING_ZONE_NEAR_BLUE1 = new DriveTarget(get_zone_pose(-2.5, -2.0, 0), 50);
 
-    static final DriveTarget LOADING_ZONE_RED0  = new DriveTarget(get_zone_pose( 2.2,  2.5, 0), 50);
-    static final DriveTarget LOADING_ZONE_RED1  = new DriveTarget(get_zone_pose( 0.8,  2.5, 0), 50);
-    static final DriveTarget LOADING_ZONE_BLUE0 = new DriveTarget(get_zone_pose(-0.8, -2.5, 180), 50);
-    static final DriveTarget LOADING_ZONE_BLUE1 = new DriveTarget(get_zone_pose(-2.2, -2.5, 180), 50);
+    static final DriveTarget LOADING_ZONE_RED0  = new DriveTarget(get_zone_pose( 2.2,  2.5, 180), 50);
+    static final DriveTarget LOADING_ZONE_RED1  = new DriveTarget(get_zone_pose( 0.8,  2.5, 180), 50);
+    static final DriveTarget LOADING_ZONE_BLUE0 = new DriveTarget(get_zone_pose(-0.8, -2.5, 0), 50);
+    static final DriveTarget LOADING_ZONE_BLUE1 = new DriveTarget(get_zone_pose(-2.2, -2.5, 0), 50);
 
     static final Pose2D FLOWER_POSE_RED0  = get_zone_pose( 3,  1,   0);
     static final Pose2D FLOWER_POSE_RED1  = get_zone_pose(-1,  3,  90);
@@ -191,10 +191,10 @@ public class RobotContainer {
     final Task COLLECT_GARDEN_RED  = TakePollenFromGarden(GARDEN_RED);
     final Task COLLECT_GARDEN_BLUE = TakePollenFromGarden(GARDEN_BLUE);
 
-    final Task PARK_RED0  = ParkAtLoadingZone(LOADING_ZONE_NEAR_RED0, LOADING_ZONE_RED0);
-    final Task PARK_RED1  = ParkAtLoadingZone(LOADING_ZONE_NEAR_RED1, LOADING_ZONE_RED1);
-    final Task PARK_BLUE0 = ParkAtLoadingZone(LOADING_ZONE_NEAR_BLUE0, LOADING_ZONE_BLUE0);
-    final Task PARK_BLUE1 = ParkAtLoadingZone(LOADING_ZONE_NEAR_BLUE1, LOADING_ZONE_BLUE1);
+    public final Task PARK_RED0  = ParkAtLoadingZone(LOADING_ZONE_NEAR_RED0, LOADING_ZONE_RED0);
+    public final Task PARK_RED1  = ParkAtLoadingZone(LOADING_ZONE_NEAR_RED1, LOADING_ZONE_RED1);
+    public final Task PARK_BLUE0 = ParkAtLoadingZone(LOADING_ZONE_NEAR_BLUE0, LOADING_ZONE_BLUE0);
+    public final Task PARK_BLUE1 = ParkAtLoadingZone(LOADING_ZONE_NEAR_BLUE1, LOADING_ZONE_BLUE1);
 
     public final Task AUTO_RED_FLOWER0_PARK0 = AutoRedScore(COLLECT_FLOWER_RED0, PARK_RED0);
     public final Task AUTO_RED_FLOWER1_PARK0 = AutoRedScore(COLLECT_FLOWER_RED1, PARK_RED0);
@@ -217,7 +217,7 @@ public class RobotContainer {
 
     Task AutoWaitAndScore(DriveTarget score_target, Task park) {
         return new SequentialTasks(
-                WaitSeconds(15),
+                WaitSeconds(7),
                 new AutoDriveToTarget(score_target),
                 WaitSeconds(0.5),
                 new RunShooterVelocitySeconds(SHOOTER_VELOCITY_TPS, 3),
@@ -800,7 +800,7 @@ public class RobotContainer {
         limelight.start();
     }
 
-    /* Must be called in autonomus init(), followed by imu_wait_and_set_start_position() in init_loop() */
+    /* Must be called in autonomous init(), followed by imu_wait_and_set_start_position() in init_loop() */
     public void reset_imu() {
         pinpoint.resetPosAndIMU();
     }
