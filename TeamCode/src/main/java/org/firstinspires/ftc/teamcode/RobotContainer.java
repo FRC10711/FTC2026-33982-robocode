@@ -215,6 +215,16 @@ public class RobotContainer {
     public final Task AUTO_BLUE_WAIT_PARK0 = AutoWaitAndScore(WAIT_SCORE_TARGET_BLUE1, PARK_BLUE0);
     public final Task AUTO_BLUE_WAIT_PARK1 = AutoWaitAndScore(WAIT_SCORE_TARGET_BLUE1, PARK_BLUE1);
 
+    public final Task AUTO_RED_DIRECT_PARK  = AutoDirectPark(20,  LOADING_ZONE_RED0);
+    public final Task AUTO_BLUE_DIRECT_PARK = AutoDirectPark(20, LOADING_ZONE_BLUE1);
+
+    Task AutoDirectPark(double seconds, DriveTarget target) {
+        return new SequentialTasks(
+            WaitSeconds(seconds),
+            DriveToPose(target)
+        );
+    }
+
     Task AutoWaitAndScore(DriveTarget score_target, Task park) {
         return new SequentialTasks(
                 WaitSeconds(7),
@@ -302,7 +312,6 @@ public class RobotContainer {
         return new RunSeconds(seconds, () -> drivetrain.drive_request(forward, right, rotate));
     }
 
-    
     static class OnlyWhile implements Task {
         final Task task;
         final BooleanSupplier condition;
@@ -805,7 +814,7 @@ public class RobotContainer {
         pinpoint.resetPosAndIMU();
     }
 
-    /* Must be called in autonomus init_loop() */
+    /* Must be called in autonomous init_loop() */
     public void imu_wait_and_set_start_position(Pose2D start_position) {
         GoBildaPinpointDriver.DeviceStatus status = pinpoint.getDeviceStatus();
         if (!pinpoint_position_is_set && status == GoBildaPinpointDriver.DeviceStatus.READY) {
